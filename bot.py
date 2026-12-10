@@ -572,6 +572,7 @@ def main_menu() -> InlineKeyboardMarkup:
             [InlineKeyboardButton("⌨️ Fastboot কমান্ড", callback_data="fastboot")],
             [InlineKeyboardButton("📦 TWRP / কাস্টম রম", callback_data="twrp")],
             [InlineKeyboardButton("🌱 কেন রুট করবেন", callback_data="whyroot")],
+            [InlineKeyboardButton("🪜 ধাপে ধাপে রুট", callback_data="guide")],
             [InlineKeyboardButton("⚠️ সতর্কতা", callback_data="warn")],
         ]
     )
@@ -676,6 +677,32 @@ WARN_TEXT = (
     "এই বট শুধু তথ্য আর গাইড দেয় — ফোনে কাজটা তোমাকেই করতে হবে।"
 )
 
+def build_guide(phone: str | None) -> str:
+    """ফলোয়ারদের জন্য ধাপে ধাপে রুট গাইড — যে ফোনের নাম লেখা হয়েছে, তার আনলক নিয়মসহ।
+    প্রথম ধাপ থেকে সাকসেস পর্যন্ত, সহজ ভাষায়।"""
+    head = "🪜 <b>ধাপে ধাপে রুট — প্রথম থেকে সাকসেস পর্যন্ত</b>\n\n"
+    if phone:
+        head += f"📱 ফোন: <b>{phone}</b>\n\n"
+    brand = detect_brand(phone) if phone else None
+    unlock_step = (
+        brand[0] if brand else
+        "Developer options-এ OEM unlocking চালু করে কম্পিউটারে লেখো: "
+        "<code>fastboot flashing unlock</code> — ফোনে Yes চাপো।"
+    )
+    return (
+        head
+        + "ধাপ ১ — <b>ব্যাকআপ নাও:</b> ছবি, নম্বর, চ্যাট — সব ব্যাকআপ নাও। সামনের ধাপে ফোনের সব ডাটা মুছে যাবে।\n\n"
+        + "ধাপ ২ — <b>চার্জ আর জিনিসপত্র:</b> ফোনে ৫০%-এর বেশি চার্জ রাখো। কম্পিউটার, USB কেবল আর ইন্টারনেট রেডি রাখো।\n\n"
+        + "ধাপ ৩ — <b>Developer options চালু করো:</b> Settings → About phone → Build number-এ ৭ বার চাপ দাও। তারপর Settings → Developer options → <b>OEM unlocking</b> আর <b>USB debugging</b> চালু করো।\n\n"
+        + f"ধাপ ৪ — <b>বুটলোডার খোলো:</b> {unlock_step}\n\n"
+        + "ধাপ ৫ — <b>TWRP নামাও:</b> " + TWRP_URL + " — এখানে তোমার ফোনের মডেল খুঁজে ফাইল নামাও। দুই রকম ফাইল থাকে: <b>.img</b> আর <b>installer .zip</b>। প্রথমে .img দিয়ে TWRP চালাতে হয়, তারপর installer .zip দিয়ে TWRP স্থায়ীভাবে বসাতে হয়। Primary (Europe) থেকে নামালে বাংলাদেশ থেকে দ্রুত নামে।\n\n"
+        + "ধাপ ৬ — <b>TWRP চালাও:</b> ফোন Fastboot Mode-এ নিয়ে কম্পিউটারে লেখো: <code>fastboot boot twrp.img</code> — ফোন TWRP-তে চালু হবে। তারপর TWRP থেকে installer .zip ফ্ল্যাশ করো, যাতে TWRP স্থায়ী হয়।\n\n"
+        + "ধাপ ৭ — <b>Magisk দিয়ে রুট:</b> Magisk অ্যাপ নামাও (" + MAGISK_URL + ")। Magisk-এ তোমার ফোনের boot.img প্যাচ করো, প্যাচ করা ফাইলটা fastboot দিয়ে ফ্ল্যাশ করো: <code>fastboot flash boot magisk_patched.img</code> (Samsung হলে AP ফাইল প্যাচ করতে হয়)। TWRP না থাকলে এই boot.img পদ্ধতিতেই রুট হয়।\n\n"
+        + "ধাপ ৮ — <b>সাকসেস চেক:</b> ফোন চালু করে Magisk অ্যাপ খোলো। উপরে <b>Installed</b> লেখা দেখালে আর সবুজ টিক দেখালে রুট হয়ে গেছে — সাকসেস! ✅\n\n"
+        + "আটকে গেলে কোন ধাপে আটকেছ সেটা লিখে আবার জিজ্ঞেস করো।"
+    )
+
+
 SECTIONS = {
     "unlock": UNLOCK_TEXT,
     "root": ROOT_TEXT,
@@ -695,7 +722,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "২০০২ সালের পুরনো ফোন থেকে আজকের নতুন ফোন — যেকোনো মডেলের নাম লিখে পাঠাও।\n"
         "যেমন <b>Nokia 3310</b>, <b>Realme 2</b> বা <b>Samsung M33</b>।\n"
         "আমি বলে দেবো ওই ফোনের আসল তথ্য — রিলিজ, চিপ, RAM, ব্যাটারি — আর "
-        "বুটলোডার খোলা যায় কিনা, রুট কীভাবে করবে, কার্নেল সোর্স কোথায়।\n\n"
+        "বুটলোডার খোলা যায় কিনা, রুট কীভাবে করবে, কার্নেল সোর্স কোথায়।\n"
+        "🪜 <b>ধাপে ধাপে রুট</b> বোতামে ওই ফোনের পুরো প্রসেস ধাপে ধাপে পাবে — প্রথম থেকে সাকসেস পর্যন্ত।\n\n"
         "নিচের বোতাম থেকেও বিষয় বেছে নিতে পারো।"
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
@@ -704,7 +732,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    text = SECTIONS.get(q.data, "বেছে নাও।")
+    if q.data == "guide":
+        # গাইডটা ফোনভেদে বদলায় — শেষ যে মডেলটা লেখা হয়েছে, তার নিয়মসহ দেখাও
+        text = build_guide(context.user_data.get("last_phone"))
+    else:
+        text = SECTIONS.get(q.data, "বেছে নাও।")
     await q.edit_message_text(text, parse_mode="HTML", reply_markup=main_menu())
 
 
@@ -712,6 +744,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = (update.message.text or "").strip()
     if not msg:
         return
+    context.user_data["last_phone"] = msg
     p = find_phone(msg)
     if p:
         await update.message.reply_text(
