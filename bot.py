@@ -428,6 +428,13 @@ def _format_phone_record(d: dict, query: str) -> str:
     gpu = (d.get("soc") or {}).get("gpu_name")
     ram = d.get("ram_gb")
     storage = d.get("storage_options_gb") or []
+    # storage_options_gb-তে RAM আর স্টোরেজের সংখ্যা মেশানো থাকে (যেমন Redmi 7-এ [2,3,4,16,32,64]) —
+    # ram_gb দিয়ে আলাদা করা: ram_gb-র সমান বা ছোট সংখ্যা RAM ভ্যারিয়েন্ট, বড় সংখ্যা স্টোরেজ।
+    ram_opts = []
+    storage_opts = list(storage)
+    if ram and storage:
+        ram_opts = sorted({s for s in storage if s <= ram})
+        storage_opts = [s for s in storage if s > ram]
     disp = d.get("display") or {}
     size = disp.get("size_inch")
     res = disp.get("resolution")
@@ -449,10 +456,12 @@ def _format_phone_record(d: dict, query: str) -> str:
         if gpu:
             chip_line += f" ({gpu})"
         lines.append(chip_line)
-    if ram:
+    if ram_opts:
+        lines.append(f"🧠 RAM: {' / '.join(str(s) for s in ram_opts)} GB")
+    elif ram:
         lines.append(f"🧠 RAM: {ram} GB")
-    if storage:
-        lines.append(f"💾 স্টোরেজ: {', '.join(str(s) for s in storage)} GB")
+    if storage_opts:
+        lines.append(f"💾 স্টোরেজ: {' / '.join(str(s) for s in storage_opts)} GB")
     if size or res or dtype:
         disp_line = "🖥️ ডিসপ্লে: "
         parts = []
@@ -650,6 +659,10 @@ TWRP_TEXT = (
     "সেটা দিয়ে কাস্টম রম, রুট, ব্যাকআপ সব করা যায়।\n\n"
     "🔍 নিজের ফোনের TWRP খুঁজতে: " + TWRP_URL + "\n"
     "সেখানে ফোনের মডেল লিখে খুঁজলেই পাবে — না থাকলে ওই ফোনে অফিসিয়াল TWRP নেই।\n\n"
+    "🌍 <b>ডাউনলোডের সময় Primary (America) / Primary (Europe) কী?</b>\n"
+    "দুটোতেই একই TWRP ফাইল — শুধু ফাইলটা কোন দেশের সার্ভারে রাখা আছে সেটা আলাদা।\n"
+    "যেটা কাছে, সেটা থেকে নামালে দ্রুত নামে। বাংলাদেশ থেকে সাধারণত <b>Primary (Europe)</b> দ্রুত হয়।\n"
+    "ভুল ফাইল নয় — দুটোর যেকোনো একটা থেকে নামালেই হবে।\n\n"
     "ফোনের মডেল লিখে পাঠাও — থাকলে আমি জানিয়ে দেবো।"
 )
 
