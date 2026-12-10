@@ -74,6 +74,25 @@ PHONES = {
     "sm-m336bu": "samsung m33",
     "galaxy m33": "samsung m33",
     "m33": "samsung m33",
+    "redmi 9": {
+        "name": "Redmi 9 (lancelot)",
+        "chip": "MediaTek Helio G80 (MT6769)",
+        "kernel": "4.14",
+        "unlock": (
+            "Mi Unlock টুল দিয়ে (Windows) — Mi অ্যাকাউন্ট লাগবে, "
+            "আবেদনের পর প্রায় ৭ দিন অপেক্ষা করতে হয়, তারপর আনলক। "
+            "সব ডাটা মুছে যাবে।"
+        ),
+        "root": (
+            "Magisk দিয়ে: স্টক boot.img নিয়ে Magisk অ্যাপে প্যাচ করে "
+            "fastboot দিয়ে ফ্ল্যাশ করতে হয়।"
+        ),
+        "kernel_source": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/lancelot-q-oss",
+        "rom": "TWRP আছে; কাস্টম রম: PixelOS / LineageOS / ArrowOS (আনঅফিসিয়াল)।",
+    },
+    "lancelot": "redmi 9",
+    "galahad": "redmi 9",
+    "m2004j19": "redmi 9",
 }
 
 
