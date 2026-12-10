@@ -16,6 +16,7 @@ import logging
 import os
 import re
 
+import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
@@ -123,6 +124,192 @@ def phone_card(p: dict) -> str:
         f"🧠 <b>কার্নেল সোর্স:</b> {p['kernel_source']}\n\n"
         f"📦 <b>রম/TWRP:</b> {p['rom']}\n\n"
         f"⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+    )
+
+
+# ---------- সব ফোনের তথ্য: Wikipedia + ব্র্যান্ডের নিয়ম ----------
+# জানা তালিকায় (PHONES) নেই এমন মডেলের জন্য:
+# ১) Wikipedia থেকে ফোনের তথ্য (চিপ, ডিসপ্লে, RAM) আনা হয়
+# ২) ব্র্যান্ড দেখে ওই ব্র্যান্ডের আনলক/রুট/কার্নেলের নিয়ম দেওয়া হয়
+# এতে দুনিয়ার প্রায় সব ফোনেরই কিছু না কিছু তথ্য দেওয়া যায়।
+
+WIKI_HEADERS = {"User-Agent": "PhoneToolsBot/1.0 (Telegram bot)"}
+_wiki_cache: dict = {}
+
+# (কীওয়ার্ড, আনলক নিয়ম, কার্নেল সোর্স)
+BRANDS = [
+    (
+        ("xiaomi", "redmi", "poco"),
+        "Mi Unlock টুল দিয়ে (Windows) — Mi অ্যাকাউন্ট লাগবে, আবেদনের পর "
+        "প্রায় ৭ দিন অপেক্ষা করতে হয়। সব ডাটা মুছে যাবে।",
+        "https://github.com/MiCode/Xiaomi_Kernel_OpenSource",
+    ),
+    (
+        ("samsung", "galaxy"),
+        "Developer options-এ OEM unlocking চালু করে Download Mode-এ গিয়ে "
+        "Volume Up চেপে আনলক। সব ডাটা মুছবে, Knox ট্রিপ হবে (ওয়ারেন্টি যাবে)।",
+        "https://opensource.samsung.com",
+    ),
+    (
+        ("realme",),
+        "Deep Testing অ্যাপ দিয়ে আবেদন করে, তারপর fastboot flashing unlock। "
+        "সব ডাটা মুছে যাবে।",
+        "https://github.com/realme-kernel-opensource",
+    ),
+    (
+        ("oneplus",),
+        "fastboot flashing unlock — OnePlus-এ সরাসরি খোলা যায়। "
+        "সব ডাটা মুছে যাবে।",
+        "https://github.com/OnePlusOSS",
+    ),
+    (
+        ("pixel", "google"),
+        "fastboot flashing unlock — Pixel-এ সরাসরি খোলা যায়। "
+        "সব ডাটা মুছে যাবে।",
+        "https://source.android.com",
+    ),
+    (
+        ("motorola", "moto"),
+        "Motorola-র অফিসিয়াল আনলক সাইট থেকে কোড নিয়ে fastboot দিয়ে আনলক। "
+        "সব ডাটা মুছে যাবে।",
+        "https://github.com/MotorolaMobilityLLC",
+    ),
+    (
+        ("sony", "xperia"),
+        "Sony-র অফিসিয়াল আনলক সাইট থেকে কোড নিয়ে fastboot দিয়ে আনলক। "
+        "সব ডাটা মুছে যাবে।",
+        "https://github.com/sonyxperiadev",
+    ),
+    (
+        ("nothing",),
+        "fastboot flashing unlock — সরাসরি খোলা যায়। সব ডাটা মুছে যাবে।",
+        "https://github.com/NothingOSS",
+    ),
+    (
+        ("infinix", "tecno", "itel"),
+        "কিছু মডেলে fastboot flashing unlock চলে; অনেক মডেলে SP Flash Tool "
+        "লাগে। সব ডাটা মুছে যাবে।",
+        "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজতে হবে।",
+    ),
+    (
+        ("vivo", "iqoo"),
+        "Vivo/iQOO-র বেশিরভাগ মডেলে অফিসিয়াল আনলক নেই — বুটলোডার খোলা যায় না।",
+        "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজতে হবে।",
+    ),
+    (
+        ("huawei", "honor"),
+        "Huawei/Honor-এ ২০১৮-র পর থেকে অফিসিয়াল আনলক বন্ধ — বুটলোডার খোলা যায় না।",
+        "https://github.com/Huawei",
+    ),
+    (
+        ("nokia",),
+        "Nokia-র বেশিরভাগ মডেলে অফিসিয়াল আনলক নেই।",
+        "https://github.com/nokia",
+    ),
+    (
+        ("oppo",),
+        "কিছু মডেলে Deep Testing অ্যাপ দিয়ে আবেদন করা যায়; অনেক মডেলে আনলক নেই।",
+        "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজতে হবে।",
+    ),
+]
+
+
+def detect_brand(text: str):
+    low = text.lower()
+    for keys, unlock, kernel in BRANDS:
+        if any(k in low for k in keys):
+            return unlock, kernel
+    return None
+
+
+def wiki_lookup(model: str):
+    """Wikipedia থেকে ফোনের তথ্য আনা। না পেলে None।"""
+    key = norm(model)
+    if key in _wiki_cache:
+        return _wiki_cache[key]
+    result = None
+    try:
+        s = requests.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "list": "search",
+                "srsearch": model,
+                "srlimit": 3,
+                "format": "json",
+            },
+            headers=WIKI_HEADERS,
+            timeout=10,
+        ).json()
+        hits = s.get("query", {}).get("search", [])
+        # মডেলের নামের সব শব্দ (নম্বরসহ) মেলে এমন প্রথম পাতাটা নাও —
+        # নইলে ভুল মডেল (যেমন Note 30-এর জায়গায় Note 60) চলে আসে
+        words = [w for w in re.split(r"\s+", key) if len(w) > 1]
+        title = None
+        for h in hits:
+            t = h["title"].lower()
+            if all(w in t for w in words):
+                title = h["title"]
+                break
+        if title:
+            p = requests.get(
+                "https://en.wikipedia.org/api/rest_v1/page/summary/" + title,
+                headers=WIKI_HEADERS,
+                timeout=10,
+            ).json()
+            extract = (p.get("extract") or "").strip()
+            if extract:
+                result = (p.get("title", title), extract[:500])
+    except Exception as e:
+        logger.warning("wiki lookup failed for %s: %s", model, e)
+    _wiki_cache[key] = result
+    return result
+
+
+def generic_reply(msg: str) -> str:
+    gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
+    brand = detect_brand(msg)
+    unlock_line = (
+        f"🔓 <b>বুটলোডার:</b> {brand[0]}\n\n" if brand else
+        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
+    )
+    kernel_line = (
+        f"🧠 <b>কার্নেল সোর্স:</b> {brand[1]}\n\n" if brand else ""
+    )
+    return (
+        "🔍 <b>" + msg + "</b> — এই মডেলের পুরো তথ্য Wikipedia-তেও পেলাম না।\n\n"
+        + unlock_line
+        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + kernel_line
+        + "🔎 কার্নেল সোর্স খুঁজতে: " + gh + "\n\n"
+        "মডেলের ঠিক নামটা লিখে পাঠাও (যেমন Redmi 9, Samsung M33)।"
+    )
+
+
+def live_phone_reply(msg: str) -> str:
+    """জানা তালিকায় নেই — Wikipedia + ব্র্যান্ড নিয়ম দিয়ে উত্তর বানানো।"""
+    found = wiki_lookup(msg)
+    gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
+    brand = detect_brand(msg)
+    if not found:
+        return generic_reply(msg)
+    title, extract = found
+    unlock_line = (
+        f"🔓 <b>বুটলোডার:</b> {brand[0]}\n\n" if brand else
+        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
+    )
+    kernel_line = (
+        f"🧠 <b>কার্নেল সোর্স:</b> {brand[1]} — না পেলে খুঁজো: {gh}\n\n"
+        if brand else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
+    )
+    return (
+        f"📱 <b>{title}</b>\n\n"
+        f"ℹ️ {extract}\n\n"
+        + unlock_line
+        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + kernel_line
+        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
+        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
     )
 
 
@@ -249,17 +436,9 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             phone_card(p), parse_mode="HTML", reply_markup=main_menu()
         )
         return
-    gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
+    # জানা তালিকায় নেই — Wikipedia + ব্র্যান্ড নিয়ম দিয়ে খুঁজে উত্তর দাও
     await update.message.reply_text(
-        "🔍 <b>" + msg + "</b> — এই মডেলের তথ্য আমার জানা তালিকায় নেই।\n\n"
-        "তবে সাধারণ নিয়মটা দিচ্ছি:\n"
-        "• বুটলোডার: OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n"
-        "• রুট: Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n"
-        "• কার্নেল সোর্স খুঁজতে: " + gh + "\n\n"
-        "মডেলের ঠিক নামটা লিখে পাঠাও (যেমন Realme 2, Samsung M33) — "
-        "জানা থাকলে পুরো তথ্য দেবো।",
-        parse_mode="HTML",
-        reply_markup=main_menu(),
+        live_phone_reply(msg), parse_mode="HTML", reply_markup=main_menu()
     )
 
 
