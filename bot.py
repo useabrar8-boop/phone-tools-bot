@@ -12,9 +12,11 @@
 টোকেন শুধু environment থেকে আসে (BOT_TOKEN)। কোডে কোনো টোকেন নেই।
 """
 
+import json
 import logging
 import os
 import re
+import time
 
 import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -211,6 +213,12 @@ BRANDS = [
         "কিছু মডেলে Deep Testing অ্যাপ দিয়ে আবেদন করা যায়; অনেক মডেলে আনলক নেই।",
         "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজতে হবে।",
     ),
+    (
+        ("apple", "iphone"),
+        "iPhone-এ বুটলোডার আনলক করা যায় না, আর Android-এর মতো রুটও হয় না — "
+        "iPhone-এ জেইলব্রেক আলাদা জিনিস, সব মডেল/ভার্সনে হয় না।",
+        "iPhone-এর কার্নেল ওপেন সোর্স নয় — https://github.com/apple",
+    ),
 ]
 
 
@@ -248,7 +256,7 @@ def wiki_lookup(model: str):
         title = None
         for h in hits:
             t = h["title"].lower()
-            if all(w in t for w in words):
+            if all(_word_matches(w, t) for w in words):
                 title = h["title"]
                 break
         if title:
@@ -277,17 +285,248 @@ def generic_reply(msg: str) -> str:
         f"🧠 <b>কার্নেল সোর্স:</b> {brand[1]}\n\n" if brand else ""
     )
     return (
-        "🔍 <b>" + msg + "</b> — এই মডেলের পুরো তথ্য Wikipedia-তেও পেলাম না।\n\n"
+        "📱 <b>" + msg + "</b>\n\n"
         + unlock_line
         + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
         + kernel_line
         + "🔎 কার্নেল সোর্স খুঁজতে: " + gh + "\n\n"
-        "মডেলের ঠিক নামটা লিখে পাঠাও (যেমন Redmi 9, Samsung M33)।"
+        "🔎 পুরো স্পেসিফিকেশন দেখতে: https://www.gsmarena.com/results.php3?sSearch="
+        + "+".join(msg.split()) + "\n\n"
+        "মডেলের পুরো নামটা লিখে পাঠাও (যেমন Redmi 9, Samsung M33) — ব্র্যান্ড + মডেল একসাথে লিখলে সবচেয়ে ঠিক তথ্য আসে।"
     )
 
 
+# ---------- TechAPI ফোন ডাটাবেজ (২০০২ সালের পুরনো ফোন থেকে আজকের নতুন ফোন) ----------
+# ডাটা: GetTechAPI/TechAPI — ওপেন ডাটাসেট, ৯৭,৮৮০টি ফোন (CC-BY-SA 4.0)।
+# ইনডেক্স একবার ডাউনলোড করে পাশে সেভ থাকে, এরপর প্রতিবার শুধু ওই ফোনের রেকর্ড আনা হয়।
+TECHAPI_BASE = "https://gettechapi.github.io/TechAPI"
+TECHAPI_INDEX_URL = TECHAPI_BASE + "/v1/smartphones/index.json"
+TECHAPI_INDEX_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phones_index.json")
+TECHAPI_INDEX_MAX_AGE = 7 * 24 * 3600  # ৭ দিন পর নতুন ইনডেক্স
+
+_phones_index = None  # [(name_lower, slug)]
+
+
+def _load_phones_index():
+    """ফোনের ইনডেক্স লোড করা (ফাইল থাকলে সেটা, না থাকলে একবার ডাউনলোড)।"""
+    global _phones_index
+    if _phones_index is not None:
+        return _phones_index
+    _phones_index = []
+    data = None
+    try:
+        if os.path.exists(TECHAPI_INDEX_FILE):
+            age = time.time() - os.path.getmtime(TECHAPI_INDEX_FILE)
+            if age < TECHAPI_INDEX_MAX_AGE:
+                with open(TECHAPI_INDEX_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+    except Exception:
+        data = None
+    if data is None:
+        try:
+            r = requests.get(TECHAPI_INDEX_URL, headers=WIKI_HEADERS, timeout=60)
+            if r.status_code == 200:
+                data = r.json()
+                try:
+                    with open(TECHAPI_INDEX_FILE, "w", encoding="utf-8") as f:
+                        json.dump(data, f)
+                except Exception:
+                    pass
+        except Exception:
+            data = None
+    if data:
+        for item in data.get("results", []):
+            name = (item.get("name") or "").strip()
+            slug = (item.get("slug") or "").strip()
+            if name and slug:
+                _phones_index.append((name.lower(), slug))
+    return _phones_index
+
+
+def _word_matches(word: str, text: str) -> bool:
+    """word টেক্সটে আছে, বা শব্দের শুরুর অংশ মেলে (k750i ↔ k750) — ভুল মডেল যাতে না আসে।"""
+    if word in text:
+        # ছোট শব্দ (ii, s2) শুধু পুরো শব্দ হিসেবে মিলতে হবে — নইলে S II-র জায়গায় S III আসে
+        if len(word) <= 2:
+            return word in re.split(r"[^a-z0-9]+", text)
+        return True
+    if len(word) < 4:
+        return False
+    for w in re.split(r"[^a-z0-9]+", text):
+        if len(w) >= 4 and (w.startswith(word) or word.startswith(w)):
+            return True
+    return False
+
+
+def _find_phone_slug(query: str):
+    """ইনডেক্সে ফোন খোঁজা — ঠিক নাম মিললে সেটাই, না হলে সব শব্দ মেলে এমন সবচেয়ে ছোট নাম।
+    নামে ব্র্যান্ড লেখা না থাকলেও মেলে (যেমন 'Samsung Galaxy S II' → 'Galaxy S II')।"""
+    index = _load_phones_index()
+    if not index:
+        return None
+    q = " ".join(query.lower().split())
+    queries = [q]
+    # ব্র্যান্ড শব্দটা বাদ দিয়েও খোঁজা — ডাটাবেজের অনেক নামে ব্র্যান্ড লেখা নেই
+    brand_words = {"samsung", "xiaomi", "redmi", "realme", "oneplus", "google", "pixel",
+                   "nokia", "motorola", "sony", "apple", "iphone", "huawei", "honor",
+                   "oppo", "vivo", "iqoo", "nothing", "infinix", "tecno", "itel", "poco"}
+    parts = q.split()
+    if parts and parts[0] in brand_words and len(parts) > 1:
+        queries.append(" ".join(parts[1:]))
+    for qq in queries:
+        # ১. ঠিক নাম
+        for name, slug in index:
+            if name == qq:
+                return slug
+        # ২. স্লাগ ঠিক
+        slug_q = qq.replace(" ", "-")
+        for name, slug in index:
+            if slug == slug_q:
+                return slug
+    for qq in queries:
+        # ৩. সব শব্দ মেলে এমন সবচেয়ে ছোট নাম
+        slug = _find_phone_slug_in(qq, index)
+        if slug:
+            return slug
+    return None
+
+
+def _find_phone_slug_in(q: str, index) -> str | None:
+    tokens = [t for t in q.split() if len(t) >= 2 or t.isdigit()]
+    if not tokens:
+        return None
+    best = None
+    for name, slug in index:
+        if all(_word_matches(t, name) for t in tokens):
+            if best is None or len(name) < len(best[0]):
+                best = (name, slug)
+    return best[1] if best else None
+
+
+def _fetch_phone_record(slug: str):
+    try:
+        r = requests.get(f"{TECHAPI_BASE}/v1/smartphones/{slug}/", headers=WIKI_HEADERS, timeout=20)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        return None
+    return None
+
+
+def _format_phone_record(d: dict, query: str) -> str:
+    """TechAPI রেকর্ড থেকে বাংলায় ফোনের তথ্য + রুট/বুটলোডার নিয়ম।"""
+    brand = (d.get("brand") or {}).get("name", "")
+    name = d.get("name") or query
+    # নামে ব্র্যান্ড লেখা থাকলে আরেকবার বসিও না (Samsung Samsung / Infinix Mobile Infinix হবে না)
+    first_word = brand.lower().split()[0] if brand else ""
+    if brand and (name.lower().startswith(brand.lower()) or (first_word and name.lower().startswith(first_word))):
+        title = name
+    else:
+        title = f"{brand} {name}".strip()
+    rel = (d.get("release_date") or "")[:4]
+    soc = (d.get("soc") or {}).get("name")
+    gpu = (d.get("soc") or {}).get("gpu_name")
+    ram = d.get("ram_gb")
+    storage = d.get("storage_options_gb") or []
+    disp = d.get("display") or {}
+    size = disp.get("size_inch")
+    res = disp.get("resolution")
+    dtype = disp.get("type")
+    battery = d.get("battery_mah")
+    weight = d.get("weight_g")
+    os_name = d.get("os") or ""
+    cams = d.get("cameras") or []
+    main_cam = next((c.get("mp") for c in cams if c.get("type") == "main"), None)
+    selfie_cam = next((c.get("mp") for c in cams if c.get("type") == "selfie"), None)
+
+    lines = [f"📱 <b>{title}</b>\n"]
+    if rel:
+        lines.append(f"📅 রিলিজ: {rel} সাল")
+    if os_name:
+        lines.append(f"💿 সিস্টেম: {os_name}")
+    if soc:
+        chip_line = f"⚙️ চিপ: {soc}"
+        if gpu:
+            chip_line += f" ({gpu})"
+        lines.append(chip_line)
+    if ram:
+        lines.append(f"🧠 RAM: {ram} GB")
+    if storage:
+        lines.append(f"💾 স্টোরেজ: {', '.join(str(s) for s in storage)} GB")
+    if size or res or dtype:
+        disp_line = "🖥️ ডিসপ্লে: "
+        parts = []
+        if size:
+            parts.append(f"{size} ইঞ্চি")
+        if dtype:
+            parts.append(dtype)
+        if res:
+            parts.append(res)
+        lines.append(disp_line + ", ".join(parts))
+    if main_cam:
+        cam_line = f"📷 ক্যামেরা: {main_cam:g} MP"
+        if selfie_cam:
+            cam_line += f" + সেলফি {selfie_cam:g} MP"
+        lines.append(cam_line)
+    if battery:
+        lines.append(f"🔋 ব্যাটারি: {battery:g} mAh")
+    if weight:
+        lines.append(f"⚖️ ওজন: {weight:g} গ্রাম")
+    info = "\n".join(lines)
+
+    # ফিচার ফোন (২০০২ সালের আশেপাশের পুরনো ফোন): Android নেই, তাই রুট/বুটলোডারের ব্যাপারই নেই।
+    is_android = "android" in os_name.lower()
+    if not is_android:
+        return (
+            info + "\n\n"
+            "ℹ️ এই ফোনে Android নেই — এটা ফিচার ফোন।\n"
+            "তাই এতে রুট, বুটলোডার আনলক, TWRP বা কাস্টম রমের ব্যাপার নেই — "
+            "এই ফোনে শুধু উপরের তথ্যগুলোই প্রযোজ্য।\n\n"
+            "আরেকটা ফোনের নাম লিখে পাঠাও।"
+        )
+
+    brand_rule = detect_brand(query) or detect_brand(title)
+    gh = "https://github.com/search?q=" + "+".join(query.split()) + "+kernel+source&type=repositories"
+    unlock_line = (
+        f"🔓 <b>বুটলোডার:</b> {brand_rule[0]}\n\n" if brand_rule else
+        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
+    )
+    kernel_line = (
+        f"🧠 <b>কার্নেল সোর্স:</b> {brand_rule[1]} — না থাকলে খুঁজো: {gh}\n\n"
+        if brand_rule else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
+    )
+    return (
+        info + "\n\n"
+        + unlock_line
+        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + kernel_line
+        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
+        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+    )
+
+
+def techapi_reply(msg: str):
+    """TechAPI ডাটাবেজে ফোন খুঁজে উত্তর বানানো। না মিললে None।"""
+    slug = _find_phone_slug(msg)
+    if not slug:
+        return None
+    rec = _fetch_phone_record(slug)
+    if not rec:
+        return None
+    # ভ্যারিয়েন্ট রেকর্ড হলে আসল মডেলের রেকর্ডটা নাও (যেমন nokia-3310-... → 3310)
+    base = rec.get("base_model_slug")
+    if base and base != slug:
+        base_rec = _fetch_phone_record(base)
+        if base_rec:
+            rec = base_rec
+    return _format_phone_record(rec, msg)
+
+
 def live_phone_reply(msg: str) -> str:
-    """জানা তালিকায় নেই — Wikipedia + ব্র্যান্ড নিয়ম দিয়ে উত্তর বানানো।"""
+    """ফোনের তথ্য: প্রথমে TechAPI ডাটাবেজ (২০০২ থেকে আজ), তারপর Wikipedia, তারপর ব্র্যান্ড নিয়ম।"""
+    reply = techapi_reply(msg)
+    if reply:
+        return reply
     found = wiki_lookup(msg)
     gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
     brand = detect_brand(msg)
@@ -411,9 +650,10 @@ SECTIONS = {
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "🔧 <b>ফোন টুল বট — রুট / বুটলোডার / কার্নেল</b>\n\n"
-        "ফোনের মডেল লিখে পাঠাও — যেমন <b>Realme 2</b> বা <b>Samsung M33</b>।\n"
-        "আমি বলে দেবো ওই ফোনে বুটলোডার খোলা যায় কিনা, রুট কীভাবে করবে, "
-        "কার্নেল সোর্স কোথায়।\n\n"
+        "২০০২ সালের পুরনো ফোন থেকে আজকের নতুন ফোন — যেকোনো মডেলের নাম লিখে পাঠাও।\n"
+        "যেমন <b>Nokia 3310</b>, <b>Realme 2</b> বা <b>Samsung M33</b>।\n"
+        "আমি বলে দেবো ওই ফোনের আসল তথ্য — রিলিজ, চিপ, RAM, ব্যাটারি — আর "
+        "বুটলোডার খোলা যায় কিনা, রুট কীভাবে করবে, কার্নেল সোর্স কোথায়।\n\n"
         "নিচের বোতাম থেকেও বিষয় বেছে নিতে পারো।"
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
