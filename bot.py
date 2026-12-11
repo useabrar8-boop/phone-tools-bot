@@ -14,13 +14,15 @@
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote_plus
 import os
 import re
 import time
+from datetime import date, timedelta
 
 import requests
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -697,10 +699,10 @@ def _clean_html(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def _gsmab_fetch_specs(slug: str):
+def _gsmab_fetch_specs(slug: str, attempts: int = 5):
     """একটা স্লাগের পাতা থেকে স্পেসিফিকেশন টেবিল পড়া। আসল ফোনের পাতা না হলে None।
-    সাইটটা মাঝে মাঝে অসম্পূর্ণ পাতা দেয়, তাই ৫ বার চেষ্টা করা হয়।"""
-    for attempt in range(5):
+    সাইটটা মাঝে মাঝে অসম্পূর্ণ পাতা দেয়, তাই কয়েকবার চেষ্টা করা হয়।"""
+    for attempt in range(attempts):
         try:
             r = requests.get(f"{GSMABD_BASE}/{slug}/", headers=GSMABD_HEADERS, timeout=15)
             if r.status_code != 200:
@@ -731,7 +733,7 @@ def _gsmab_fetch_specs(slug: str):
                 return specs
         except Exception as e:
             logger.warning("gsmab fetch failed for %s: %s", slug, e)
-        if attempt < 4:
+        if attempt < attempts - 1:
             time.sleep(1.5)
     return None
 
@@ -937,6 +939,554 @@ def live_phone_reply(msg: str) -> str:
         + root_line_for(msg, title)
         + kernel_line
         + "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+    )
+
+
+# ---------- গেমিং / ক্যামেরা ফোন বাছাই + নতুন ফোন ----------
+# নিয়ম: কোনো ফোনের তালিকা কোডে লেখা নেই — বাজেটের ফোনগুলো GSMArena BD-র
+# দামের তালিকা (price-range) থেকে লাইভ আনা হয়, তারপর প্রতিটার স্পেসিফিকেশন
+# পাতা থেকে চিপ/ক্যামেরা/ব্যাটারি পড়ে সাজানো হয়। নতুন ফোনও লাইভ তালিকা
+# (smartphones — নতুন আগে) থেকে আনা হয়, ঘোষণার তারিখ দিয়ে ছাঁকা হয়।
+# দাম/স্পেস লাইভে না মিললে সেটা বাদ যায় — বানিয়ে বসানো হয় না।
+
+_GSMAB_LISTING_CACHE: dict = {}
+_GSMAB_LISTING_TTL = 300  # ৫ মিনিট
+
+
+def _gsmab_fetch_page(url: str):
+    """লিস্টিং পাতা আনা — সাইট মাঝে মাঝে চ্যালেঞ্জ পাতা দেয়, তাই কয়েকবার চেষ্টা।"""
+    for attempt in range(6):
+        try:
+            r = requests.get(url, headers=GSMABD_HEADERS, timeout=20)
+            if r.status_code == 200 and "One moment" not in r.text and len(r.text) > 10000:
+                return r.text
+        except Exception as e:
+            logger.warning("gsmab page fetch failed for %s: %s", url, e)
+        time.sleep(1.5)
+    return None
+
+
+def _listing_cards(html: str):
+    """product-thumb কার্ড থেকে ফোনের স্লাগ, নাম, দাম, অবস্থা পড়া।"""
+    out = []
+    seen = set()
+    pat = re.compile(
+        r'<div class="product-thumb">\s*<a href="https://www\.gsmarena\.com\.bd/([a-z0-9\-]+)/"[^>]*>'
+        r'.*?<div class="mobile_name">(.*?)</div>.*?'
+        r'<div class="mobile_price">BDT ([\d,]+)(?:\s*<span class="dstatus">\((.*?)\)</span>)?',
+        re.S,
+    )
+    for m in pat.finditer(html or ""):
+        slug = m.group(1)
+        if slug in seen:
+            continue
+        seen.add(slug)
+        try:
+            price = int(m.group(3).replace(",", ""))
+        except ValueError:
+            continue
+        out.append({
+            "slug": slug,
+            "name": _clean_html(m.group(2)),
+            "price": price,
+            "status": (m.group(4) or "Official").strip(),
+        })
+    return out
+
+
+def _gsmab_listing(url: str):
+    """লিস্টিং পাতার কার্ড — ৫ মিনিটের ক্যাশ, যাতে একই বাজেট বারবার টানতে না হয়।"""
+    now = time.time()
+    hit = _GSMAB_LISTING_CACHE.get(url)
+    if hit and now - hit[0] < _GSMAB_LISTING_TTL:
+        return hit[1]
+    html = _gsmab_fetch_page(url)
+    cards = _listing_cards(html) if html else []
+    _GSMAB_LISTING_CACHE[url] = (now, cards)
+    return cards
+
+
+# বাজেট: (কলব্যাক কী, বাংলা লেবেল, কম দাম, বেশি দাম, GSMArena BD-র দামের বাকেট)
+BUDGETS = [
+    ("b15", "১৫ হাজার পর্যন্ত", 0, 15000, ["1-5000", "5000-10000", "10000-15000"]),
+    ("b30", "১৫–৩০ হাজার", 15000, 30000, ["15000-20000", "20000-25000", "25000-30000"]),
+    ("b50", "৩০–৫০ হাজার", 30000, 50000, ["30000-40000", "40000-50000"]),
+    ("b100", "৫০ হাজার–১ লাখ", 50000, 100000, ["50000-100000"]),
+    ("b100p", "১ লাখ+", 100000, 10 ** 9, ["100000-300000"]),
+]
+BUDGET_MAP = {b[0]: b for b in BUDGETS}
+
+_STATUS_ORDER = {"Official": 0, "Unofficial": 1, "Expected": 2, "Upcoming": 3}
+
+
+def _budget_candidates(bkey: str, pages: int = 4):
+    """বাজেটের ফোন — দামের বাকেটের প্রথম কয়েক পাতা থেকে লাইভ (নতুন আগে সাজানো
+    তালিকা, তাই কয়েক পাতা নিলে নতুন আর একটু পুরনো — দুটোই থাকে)। পাতাগুলো
+    পালা করে মেলানো হয়, Official আগে, Rumored (গুজব) বাদ।"""
+    b = BUDGET_MAP[bkey]
+    lo, hi, buckets = b[2], b[3], b[4]
+    urls = []
+    for bucket in buckets:
+        for p in range(1, pages + 1):
+            urls.append(
+                f"{GSMABD_BASE}/price-range/{bucket}/" if p == 1
+                else f"{GSMABD_BASE}/price-range/{bucket}/{p}"
+            )
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        pages_cards = list(ex.map(_gsmab_listing, urls))
+    merged = []
+    seen = set()
+    max_len = max((len(x) for x in pages_cards), default=0)
+    for i in range(max_len):
+        for page_cards in pages_cards:
+            if i >= len(page_cards):
+                continue
+            c = page_cards[i]
+            if c["slug"] in seen:
+                continue
+            seen.add(c["slug"])
+            if c["status"] == "Rumored":
+                continue
+            if lo <= c["price"] <= hi:
+                merged.append(c)
+    indexed = list(enumerate(merged))
+    indexed.sort(key=lambda t: (_STATUS_ORDER.get(t[1]["status"], 4), t[0]))
+    return [c for _, c in indexed]
+
+
+def _fetch_checked(cands, want: int, deadline: float, check, attempts: int = 3):
+    """কয়েকটা স্পেস পাতা একসাথে আনা — একটা একটা করে আনলে অনেক দেরি হয়।
+    check(c, specs) ভালো ফলাফল দিলেই সেটা নেওয়া হয়; want-টা পেলেই থামা।"""
+    got = []
+    idx = 0
+    n = len(cands)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        while idx < n and len(got) < want and time.time() < deadline:
+            chunk = cands[idx:idx + 8]
+            idx += len(chunk)
+            futs = {ex.submit(_gsmab_fetch_specs, c["slug"], attempts): c for c in chunk}
+            for fut, c in futs.items():
+                try:
+                    specs = fut.result()
+                except Exception:
+                    specs = None
+                if not specs or "Chipset" not in specs:
+                    continue
+                res = check(c, specs)
+                if res is not None:
+                    got.append(res)
+                if len(got) >= want or time.time() > deadline:
+                    break
+    return got
+
+
+def _price_bdt(specs: dict):
+    m = re.search(r"([\d,]+)", (specs.get("Price") or "").replace("৳", ""))
+    if not m:
+        return None
+    try:
+        return int(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+_REFRESH_RATES = {60, 75, 90, 100, 120, 144, 165, 180, 240}
+
+
+def _refresh_hz(specs: dict):
+    """ডিসপ্লের রিফ্রেশ রেট — টাচ স্যাম্পলিং/PWM-এর Hz (যেমন 2560Hz PWM) নয়,
+    আসল রিফ্রেশ রেট (60/90/120/144/165Hz) — না থাকলে None, বানানো হয় না।"""
+    for m in re.finditer(r"(\d{2,3})\s*Hz", specs.get("Display Type") or "", re.I):
+        v = int(m.group(1))
+        if v in _REFRESH_RATES:
+            return v
+    return None
+
+
+def _battery_mah(specs: dict):
+    m = re.search(r"([\d,]+)\s*mAh", specs.get("Battery Capacity") or "")
+    if not m:
+        return None
+    try:
+        return int(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _ram_gb_list(specs: dict):
+    return _gb_list(specs.get("RAM"))
+
+
+def _storage_str_list(specs: dict):
+    """স্টোরেজ ভ্যারিয়েন্ট — GB আর TB আলাদা করে রাখা (1 TB → 1024 GB নয়)।"""
+    out = []
+    seen = set()
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(GB|TB)", specs.get("Internal Storage") or "", re.I):
+        v = float(num)
+        key = (v, unit.upper())
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((v * (1024 if unit.upper() == "TB" else 1), f"{v:g} {unit.upper()}"))
+    out.sort()
+    return [s for _, s in out]
+
+
+def _status_note(status: str) -> str:
+    """Official ছাড়া বাকিদের অবস্থা বাংলায় — দোকানে আছে কিনা বোঝা যায়।"""
+    return {
+        "Upcoming": " (আসছে)",
+        "Expected": " (দাম আনুমানিক)",
+        "Unofficial": " (আনঅফিসিয়াল)",
+    }.get(status, "")
+
+
+# ---------- চিপের শক্তি দিয়ে সাজানো (গেমিং) ----------
+# চিপের নাম থেকে শক্তির স্কোর — পরিচিত চিপের ধাপ (টায়ার) অনুযায়ী।
+# এটা ফোনের তালিকা নয়, শুধু চিপ চেনার নিয়ম: নতুন চিপ এলে নামের ধাপ
+# দেখেই স্কোর বের হয়। অচেনা চিপের স্কোর কম (১০) — বানিয়ে বেশি দেওয়া হয় না।
+
+_MT_MAP = {
+    "mt6893": "dimensity 1200", "mt6891": "dimensity 1100",
+    "mt6877": "dimensity 900", "mt6875": "dimensity 820",
+    "mt6873": "dimensity 800", "mt6853": "dimensity 720",
+    "mt6833": "dimensity 700", "mt6789": "helio g99",
+    "mt6781": "helio g96", "mt6779": "helio g90t",
+    "mt6771": "helio p60", "mt6769": "helio g80",
+    "mt6768": "helio g70", "mt6765": "helio p35",
+    "mt6762": "helio p22", "mt6761": "helio a22",
+    "mt6739": "helio a25", "mt6737": "18",
+    "mt6582": "10", "mt6592": "12",
+    "ums9230": "t606", "ums512": "t610", "ums9230e": "t603",
+    "sc9863a": "22", "sc9832e": "14",
+}
+
+# (প্যাটার্ন, স্কোর) — উপরে বেশি শক্তিশালী; প্রথম মিলটাই নেওয়া হয়।
+_CHIP_TIERS = [
+    ("8 elite gen 5", 100), ("a19 pro", 100), ("8 elite", 99), ("9400\\+", 99),
+    ("9500s", 99), ("9500", 99), ("8 gen 5", 98), ("a19", 98), ("9400", 98), ("8 gen 4", 97), ("a18 pro", 97), ("9300\\+", 96),
+    ("9400e", 96), ("8 gen 3", 95), ("9300", 95), ("a18", 95), ("2500", 94), ("a17 pro", 94),
+    ("8s gen 5", 95), ("8s gen 4", 93), ("9200\\+", 93), ("8 gen 2", 92), ("2400", 92), ("tensor g5", 92),
+    ("9200", 91), ("a16", 90), ("8s gen 3", 90), ("9000\\+", 89), ("9000", 88),
+    ("8\\+ gen 1", 88), ("tensor g4", 88), ("2300", 88), ("9020", 88),
+    ("8 gen 1", 86), ("8350", 86), ("2200", 86), ("7\\+ gen 3", 85), ("8300", 85),
+    ("888\\+", 84), ("a15", 84), ("9010", 84), ("tensor g3", 84),
+    ("7 gen 4", 83), ("888", 82), ("7\\+ gen 2", 82), ("8200", 82),
+    ("9000s", 82), ("9000e", 80), ("7 gen 3", 80), ("2100", 82),
+    ("dimensity 1200", 84), ("dimensity 1100", 80), ("dimensity 1000", 80),
+    ("8100", 78), ("870", 78), ("990", 78), ("7s gen 4", 78), ("tensor g2", 78),
+    ("865\\+", 76), ("8000", 76), ("1080", 76), ("7s gen 3", 76),
+    ("865", 74), ("7 gen 2", 74), ("dimensity 900", 74), ("778g\\+", 72),
+    ("7s gen 2", 72), ("7300", 72), ("9825", 72), ("tensor g1", 72), ("a13", 72),
+    ("855\\+", 70), ("778g", 70), ("7 gen 1", 70), ("7200", 70), ("9820", 70),
+    ("7050", 68), ("780g", 68), ("1380", 68), ("855", 68), ("dimensity 820", 68),
+    ("6 gen 4", 66), ("t8300", 68), ("t8100", 66), ("9810", 66), ("6 gen 3", 64), ("t820", 64),
+    ("a12", 64), ("dimensity 800", 64), ("6 gen 1", 62), ("7020", 62), ("7025", 62),
+    ("845", 62), ("1330", 62), ("t770", 62), ("dimensity 720", 60), ("7400", 76),
+    ("765g", 60), ("6400", 60), ("6s gen 3", 58), ("6300", 58), ("1280", 58),
+    ("750g", 58), ("t760", 58), ("a11", 58), ("695", 56), ("6150", 56),
+    ("6100\\+", 56), ("835", 56), ("8895", 56), ("690", 54), ("732g", 54),
+    ("730g", 54), ("6080", 54), ("t750", 54), ("720g", 52), ("g99", 52),
+    ("810", 52), ("8890", 52), ("t7300", 52), ("680", 50), ("g96", 50),
+    ("6020", 50), ("9611", 50), ("t7200", 50), ("a10", 50), ("712", 48),
+    ("g95", 48), ("6000", 48), ("9610", 48), ("710", 46), ("g90t", 46),
+    ("675", 46), ("9609", 46), ("g100", 46), ("g88", 44), ("665", 44), ("t619", 44),
+    ("p95", 44), ("dimensity 700", 58), ("662", 42), ("g85", 42), ("t618", 42),
+    ("p90", 42), ("480\\+", 42), ("821", 50), ("820", 48), ("480", 40),
+    ("g80", 40), ("660", 40), ("7420", 40), ("t616", 40), ("p70", 38),
+    ("g70", 36), ("t612", 36), ("460", 34), ("p60", 34), ("t606", 34),
+    ("7884", 34), ("450", 30), ("g37", 30), ("659", 30), ("7870", 30),
+    ("439", 28), ("g36", 28), ("p35", 28), ("t603", 28), ("a25", 26),
+    ("435", 26), ("g35", 26), ("t310", 26), ("429", 24), ("g25", 24),
+    ("425", 22), ("p22", 22), ("sc9863a", 22), ("a22", 20), ("a20", 18),
+    ("215", 14), ("sc9832e", 14), ("t7250", 44), ("t7225", 40), ("t615", 36),
+    ("t610", 36), ("g81", 42), ("g91", 44), ("g200", 48), ("685", 50),
+    ("4s gen 2", 44), ("8450", 88), ("8500", 88),
+]
+
+
+def _chip_score(chip: str) -> int:
+    """চিপের নাম থেকে শক্তির স্কোর (০–১০০)। অচেনা চিপ → ১০।"""
+    t = (chip or "").lower()
+    for w in ("qualcomm", "mediatek", "samsung", "unisoc", "google", "apple",
+              "huawei", "hisilicon", "spreadtrum"):
+        t = t.replace(w, " ")
+    t = re.sub(r"sm\d+[a-z0-9\-]*", " ", t)
+    t = re.sub(r"\(\d+\s*nm\)", " ", t)
+    for mt, name in _MT_MAP.items():
+        t = t.replace(mt, name)
+    t = " ".join(t.split())
+    for pat, score in _CHIP_TIERS:
+        if re.search(r"(?<![a-z0-9])" + pat + r"(?![a-z0-9])", t):
+            return score
+    return 10
+
+
+def _camera_score(specs: dict):
+    """ক্যামেরার স্কোর — লাইভে যা আছে তা দিয়ে: মেগাপিক্সেল, ক্যামেরার সংখ্যা,
+    ভিডিও ক্ষমতা, সেলফি। সেন্সর সাইজ/OIS লেখা থাকলে সেটাও গোনা হয়, না থাকলে
+    বানিয়ে বসানো হয় না (এই সাইটের ক্যামেরা লাইনে ওগুলো থাকে না)।"""
+    cam = specs.get("Primary Camera") or ""
+    m = re.search(r"(\d+)\s*MP", cam)
+    mp = int(m.group(1)) if m else 0
+    count_bonus = {"Single": 0, "Dual": 8, "Triple": 16, "Quad": 22, "Penta": 26}
+    cb = 0
+    for word, bonus in count_bonus.items():
+        if word.lower() in cam.lower():
+            cb = bonus
+            break
+    video = specs.get("Video") or ""
+    if "8K" in video:
+        vb = 30
+    elif re.search(r"4K@[^,]*60", video):
+        vb = 22
+    elif "4K" in video:
+        vb = 16
+    elif re.search(r"1080p@[^,]*60", video):
+        vb = 8
+    elif "1080p" in video:
+        vb = 4
+    else:
+        vb = 0
+    sm = re.search(r"(\d+)\s*MP", specs.get("Selfie Camera") or "")
+    selfie = int(sm.group(1)) if sm else 0
+    ois = 10 if "ois" in cam.lower() else 0
+    sensor = 0
+    sm2 = re.search(r'1/([\d.]+)"', cam)
+    if sm2:
+        try:
+            denom = float(sm2.group(1))
+            if denom <= 1.2:
+                sensor = 14
+            elif denom <= 1.4:
+                sensor = 10
+            elif denom <= 1.6:
+                sensor = 6
+            else:
+                sensor = 3
+        except ValueError:
+            pass
+    return mp + cb + vb + selfie * 0.2 + ois + sensor
+
+
+def _cam_summary(specs: dict) -> str:
+    """ক্যামেরার এক লাইনের সারাংশ — লাইভে যা আছে তাই।"""
+    cam = specs.get("Primary Camera") or ""
+    m = re.search(r"(\d+)\s*MP", cam)
+    count = ""
+    for word in ("Single", "Dual", "Triple", "Quad", "Penta"):
+        if word.lower() in cam.lower():
+            count = {"Single": "", "Dual": "ডুয়াল", "Triple": "ট্রিপল",
+                     "Quad": "কোয়াড", "Penta": "পেন্টা"}[word]
+            break
+    parts = []
+    if m:
+        parts.append(f"{m.group(1)} MP" + (f" {count}" if count else ""))
+    video = specs.get("Video") or ""
+    if "8K" in video:
+        parts.append("ভিডিও 8K")
+    elif re.search(r"4K@[^,]*60", video):
+        parts.append("ভিডিও 4K 60fps")
+    elif "4K" in video:
+        parts.append("ভিডিও 4K")
+    elif "1080p" in video:
+        parts.append("ভিডিও 1080p")
+    sm = re.search(r"(\d+)\s*MP", specs.get("Selfie Camera") or "")
+    if sm:
+        parts.append(f"সেলফি {sm.group(1)} MP")
+    return " | ".join(parts) if parts else ""
+
+
+def _collect_specs(cands, lo: int, hi: int, want: int, deadline: float):
+    """প্রার্থীদের স্পেসিফিকেশন লাইভ আনা — Android ফোন, দাম বাজেটে, চিপসেট আছে।
+    want-টা পেলেই থামা, আর সময় ফুরালে যা আছে তাই।"""
+    def check(c, specs):
+        os_name = specs.get("Operating System") or ""
+        if os_name and "android" not in os_name.lower():
+            return None
+        cat = (specs.get("Category") or "").lower().replace(" ", "")
+        if cat and "smartphone" not in cat:
+            return None
+        price = _price_bdt(specs) or c["price"]
+        if not price or not (lo <= price <= hi):
+            return None
+        return (c, specs, price)
+    return _fetch_checked(cands, want, deadline, check)
+
+
+def _phone_lines(c, specs, price: int) -> list:
+    """একটা ফোনের লাইন — RAM আর স্টোরেজ সবসময় আলাদা লাইনে।"""
+    name = specs.get("Name") or c["name"]
+    lines = [f"<b>{name}</b> — ৳{price:,}" + _status_note(c["status"])]
+    chip = specs.get("Chipset")
+    if chip:
+        lines.append(f"⚙️ চিপ: {chip}")
+    ram = _ram_gb_list(specs)
+    if ram:
+        lines.append(f"🧠 RAM: {' / '.join(str(x) for x in ram)} GB")
+    storage = _storage_str_list(specs)
+    if storage:
+        lines.append(f"💾 স্টোরেজ: {' / '.join(storage)}")
+    return lines
+
+
+def picker_reply(kind: str, bkey: str) -> str:
+    """গেমিং/ক্যামেরা বাছাই — লাইভ দাম + লাইভ স্পেস দিয়ে সাজানো সেরা ৫।"""
+    b = BUDGET_MAP[bkey]
+    lo, hi = b[2], b[3]
+    cands = _budget_candidates(bkey)
+    deadline = time.time() + 60
+    got = _collect_specs(cands, lo, hi, want=14, deadline=deadline)
+    title = "🎮 <b>গেমিং ফোন" if kind == "gaming" else "📷 <b>ক্যামেরা ফোন"
+    head = (
+        f"{title} — {b[1]}</b>\n"
+        + ("চিপের শক্তি দিয়ে সাজানো — উপরেরটা সবচেয়ে শক্তিশালী।\n\n"
+           if kind == "gaming" else
+           "ক্যামেরা দিয়ে সাজানো — উপরেরটা সবচেয়ে ভালো ক্যামেরা।\n\n")
+    )
+    if not got:
+        return (
+            head
+            + "এই মুহূর্তে এই বাজেটের ফোনের তথ্য আনা যাচ্ছে না — "
+            "সাইট থেকে তথ্য আসছে না। একটু পরে আবার চেষ্টা করো।"
+        )
+    if kind == "gaming":
+        scored = []
+        for c, specs, price in got:
+            hz = _refresh_hz(specs) or 60
+            batt = _battery_mah(specs) or 0
+            ram = _ram_gb_list(specs)
+            scored.append((_chip_score(specs.get("Chipset")), hz, batt, max(ram) if ram else 0,
+                           c, specs, price))
+        scored.sort(key=lambda x: (x[0], x[1], x[2], x[3]), reverse=True)
+        top = scored[:5]
+    else:
+        scored = []
+        for c, specs, price in got:
+            scored.append((_camera_score(specs), _chip_score(specs.get("Chipset")),
+                           c, specs, price))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        top = scored[:5]
+    bn = ["১", "২", "৩", "৪", "৫"]
+    blocks = []
+    for i, item in enumerate(top):
+        if kind == "gaming":
+            _, hz, batt, _, c, specs, price = item
+            lines = _phone_lines(c, specs, price)
+            hz_real = _refresh_hz(specs)
+            if hz_real:
+                lines.append(f"🖥️ ডিসপ্লে: {hz_real}Hz")
+            if batt:
+                lines.append(f"🔋 ব্যাটারি: {batt:,} mAh")
+        else:
+            _, _, c, specs, price = item
+            lines = _phone_lines(c, specs, price)
+            cam = _cam_summary(specs)
+            if cam:
+                lines.append(f"📷 ক্যামেরা: {cam}")
+        blocks.append(f"{bn[i]}. " + "\n".join(lines))
+    return (
+        head + "\n\n".join(blocks)
+        + "\n\n💰 দাম GSMArena Bangladesh থেকে নেওয়া — দোকানে একটু কম-বেশি হতে পারে।"
+    )
+
+
+# ---------- নতুন ফোন (গত ২ মাসে) ----------
+
+_BN_MONTHS = ["", "জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন",
+              "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"]
+_BN_DIGITS = str.maketrans("0123456789", "০১২৩৪৫৬৭৮৯")
+
+
+def _bn_num(n) -> str:
+    return str(n).translate(_BN_DIGITS)
+
+
+def _parse_launch(specs: dict):
+    """ঘোষণার তারিখ — Launch আগে, না থাকলে Release Date। (বছর, মাস, দিন|None)"""
+    for key in ("Launch", "Release Date"):
+        txt = specs.get(key) or ""
+        m = re.search(
+            r"(20\d\d),\s*(January|February|March|April|May|June|July|August|"
+            r"September|October|November|December)(?:\s+(\d{1,2}))?",
+            txt,
+        )
+        if m:
+            months = ["January", "February", "March", "April", "May", "June", "July",
+                      "August", "September", "October", "November", "December"]
+            return (int(m.group(1)), months.index(m.group(2)) + 1,
+                    int(m.group(3)) if m.group(3) else None)
+    return None
+
+
+def _bn_date(ymd) -> str:
+    y, m, d = ymd
+    if d:
+        return f"{_bn_num(d)} {_BN_MONTHS[m]} {_bn_num(y)}"
+    return f"{_BN_MONTHS[m]} {_bn_num(y)}"
+
+
+def newphones_reply() -> str:
+    """গত ২ মাসে ঘোষণা হওয়া ফোন — GSMArena BD-র নতুন ফোনের তালিকা থেকে লাইভ।"""
+    today = date.today()
+    cutoff = today - timedelta(days=60)
+    cutoff_ym = (cutoff.year, cutoff.month)
+    cards = [c for c in _gsmab_listing(f"{GSMABD_BASE}/smartphones/")
+             if c["status"] != "Rumored"]
+    deadline = time.time() + 60
+
+    def check(c, specs):
+        os_name = specs.get("Operating System") or ""
+        if os_name and "android" not in os_name.lower():
+            return None
+        cat = (specs.get("Category") or "").lower().replace(" ", "")
+        if cat and "smartphone" not in cat:
+            return None
+        ymd = _parse_launch(specs)
+        if not ymd:
+            return None
+        # ঘোষণার মাস গত ২ মাসের মধ্যে হতে হবে (মাস দিয়ে মেলানো — দিন না থাকলেও চলে)
+        if (ymd[0], ymd[1]) < cutoff_ym:
+            return None
+        price = _price_bdt(specs) or c["price"]
+        return (ymd, c, specs, price)
+
+    found = _fetch_checked(cards, 10, deadline, check)
+    head = "🆕 <b>গত ২ মাসে নতুন আসা ফোন</b>\nঘোষণার তারিখ দিয়ে সাজানো — নতুনটা উপরে।\n\n"
+    if not found:
+        return (
+            head
+            + "এই মুহূর্তে নতুন ফোনের তথ্য আনা যাচ্ছে না — "
+            "সাইট থেকে তথ্য আসছে না। একটু পরে আবার চেষ্টা করো।"
+        )
+    found.sort(key=lambda x: (x[0][0], x[0][1], x[0][2] or 0), reverse=True)
+    bn = ["১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "১০"]
+    blocks = []
+    for i, (ymd, c, specs, price) in enumerate(found[:8]):
+        name = specs.get("Name") or c["name"]
+        lines = [f"<b>{name}</b>" + _status_note(c["status"]),
+                 f"📅 ঘোষণা: {_bn_date(ymd)}"]
+        chip = specs.get("Chipset")
+        if chip:
+            lines.append(f"⚙️ চিপ: {chip}")
+        cam = _cam_summary(specs)
+        if cam:
+            lines.append(f"📷 ক্যামেরা: {cam}")
+        batt = _battery_mah(specs)
+        if batt:
+            lines.append(f"🔋 ব্যাটারি: {batt:,} mAh")
+        ram = _ram_gb_list(specs)
+        if ram:
+            lines.append(f"🧠 RAM: {' / '.join(str(x) for x in ram)} GB")
+        storage = _storage_str_list(specs)
+        if storage:
+            lines.append(f"💾 স্টোরেজ: {' / '.join(storage)}")
+        if price:
+            lines.append(f"💰 দাম: ৳{price:,}")
+        blocks.append(f"{bn[i]}. " + "\n".join(lines))
+    return (
+        head + "\n\n".join(blocks)
+        + "\n\n💰 দাম GSMArena Bangladesh থেকে নেওয়া — দোকানে একটু কম-বেশি হতে পারে।"
     )
 
 
@@ -1188,6 +1738,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
+    if q.data in ("gaming", "camera"):
+        await q.edit_message_text(
+            budget_text(q.data), parse_mode="HTML", reply_markup=budget_menu(q.data)
+        )
+        return
+    if q.data.startswith("gaming:") or q.data.startswith("camera:"):
+        kind, bkey = q.data.split(":", 1)
+        await q.edit_message_text("🔍 খুঁজছি — একটু অপেক্ষা করো…", parse_mode="HTML")
+        text = picker_reply(kind, bkey)
+        await q.edit_message_text(
+            text, parse_mode="HTML", reply_markup=picker_back_menu(kind)
+        )
+        return
     if q.data == "guide":
         # গাইডটা ফোনভেদে বদলায় — শেষ যে মডেলটা লেখা হয়েছে, তার নিয়মসহ দেখাও
         text = build_guide(
@@ -1223,11 +1786,79 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+def budget_menu(kind: str) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(f"💰 {label}", callback_data=f"{kind}:{key}")]
+            for key, label, *_ in BUDGETS]
+    return InlineKeyboardMarkup(rows)
+
+
+def picker_back_menu(kind: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("↩️ অন্য বাজেট", callback_data=kind)]]
+    )
+
+
+def budget_text(kind: str) -> str:
+    if kind == "gaming":
+        return (
+            "🎮 <b>গেমিং ফোন বাছাই</b>\n\n"
+            "বাজেট বেছে নাও — ওই বাজেটের মধ্যে চিপের শক্তি দিয়ে সেরা গেমিং ফোনগুলো দেখাবো।"
+        )
+    return (
+        "📷 <b>ক্যামেরা ফোন বাছাই</b>\n\n"
+        "বাজেট বেছে নাও — ওই বাজেটের মধ্যে ক্যামেরা দিয়ে সেরা ফোনগুলো দেখাবো।"
+    )
+
+
+async def root_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "🌱 <b>রুট / বুটলোডার / কার্নেল</b>\n\n"
+        "ফোনের মডেল লিখে পাঠাও — যেমন <b>Realme 2</b> বা <b>Samsung M33</b>।\n"
+        "আমি বলে দেবো ওই ফোনের বুটলোডার খোলা যায় কিনা, রুট কীভাবে করবে, কার্নেল সোর্স কোথায়।\n\n"
+        "নিচের বোতাম থেকেও বিষয় বেছে নিতে পারো।"
+    )
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
+
+
+async def gaming_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        budget_text("gaming"), parse_mode="HTML", reply_markup=budget_menu("gaming")
+    )
+
+
+async def camera_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        budget_text("camera"), parse_mode="HTML", reply_markup=budget_menu("camera")
+    )
+
+
+async def newphones_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = await update.message.reply_text("🔍 নতুন ফোন খুঁজছি — একটু অপেক্ষা করো…")
+    text = newphones_reply()
+    await msg.edit_text(text, parse_mode="HTML")
+
+
+async def _post_init(app):
+    cmds = [
+        BotCommand("start", "বট চালু করো"),
+        BotCommand("root", "রুট / বুটলোডার / কার্নেল"),
+        BotCommand("gaming", "গেমিং ফোন বাছাই করো"),
+        BotCommand("camera", "ক্যামেরা ফোন বাছাই করো"),
+        BotCommand("newphones", "গত ২ মাসের নতুন ফোন"),
+    ]
+    ok = await app.bot.set_my_commands(cmds)
+    logger.info("setMyCommands: %s (৫টি কমান্ড)", ok)
+
+
 def main():
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN environment variable নেই — Railway-তে বসাতে হবে।")
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(_post_init).build()
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("root", root_cmd))
+    app.add_handler(CommandHandler("gaming", gaming_cmd))
+    app.add_handler(CommandHandler("camera", camera_cmd))
+    app.add_handler(CommandHandler("newphones", newphones_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     logger.info("🤖 ফোন টুল বট চালু হয়েছে!")
