@@ -1840,14 +1840,13 @@ async def newphones_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def _post_init(app):
     cmds = [
-        BotCommand("start", "বট চালু করো"),
         BotCommand("root", "রুট / বুটলোডার / কার্নেল"),
         BotCommand("gaming", "গেমিং ফোন বাছাই করো"),
         BotCommand("camera", "ক্যামেরা ফোন বাছাই করো"),
         BotCommand("newphones", "গত ২ মাসের নতুন ফোন"),
     ]
     ok = await app.bot.set_my_commands(cmds)
-    logger.info("setMyCommands: %s (৫টি কমান্ড)", ok)
+    logger.info("setMyCommands: %s (৪টি কমান্ড)", ok)
 
 
 def main():
