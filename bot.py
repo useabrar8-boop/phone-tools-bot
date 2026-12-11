@@ -106,6 +106,41 @@ def norm(text: str) -> str:
     return t
 
 
+# ---------- বানান ঠিক করা + ব্র্যান্ড চেনা ----------
+# ফলোয়াররা যেভাবে লিখবে সেভাবেই মিলতে হবে — "Techno" লিখলেও Tecno,
+# "Redme" লিখলেও Redmi। একটা একটা মডেল তুলে দেওয়া নয়, নিয়মটাই ঠিক করা।
+
+BRAND_ALIASES = {
+    "techno": "tecno",
+    "sumsung": "samsung",
+    "samsong": "samsung",
+    "redme": "redmi",
+    "realmi": "realme",
+    "infnix": "infinix",
+    "infinx": "infinix",
+    "motrola": "motorola",
+    "nokiya": "nokia",
+    "one plus": "oneplus",
+    "symphoney": "symphony",
+}
+
+KNOWN_BRAND_WORDS = {"samsung", "xiaomi", "redmi", "realme", "oneplus", "google", "pixel",
+                     "nokia", "motorola", "sony", "apple", "iphone", "huawei", "honor",
+                     "oppo", "vivo", "iqoo", "nothing", "infinix", "tecno", "itel", "poco",
+                     "symphony", "walton", "htc", "lg", "lenovo", "asus", "zte", "alcatel",
+                     "blackberry", "meizu", "lava", "micromax", "gionee", "sharp", "nec",
+                     "panasonic", "tcl", "umidigi", "doogee", "blackview", "leeco", "coolpad",
+                     "blu", "fairphone"}
+
+
+def normalize_query(text: str) -> str:
+    """ভুল বানান ঠিক করে মডেলের নাম এক রকম করা (Techno → Tecno)।"""
+    t = norm(text)
+    for wrong, right in BRAND_ALIASES.items():
+        t = re.sub(r"(^|\s)" + re.escape(wrong) + r"(\s|$)", r"\1" + right + r"\2", t)
+    return " ".join(t.split())
+
+
 def find_phone(text: str):
     key = norm(text)
     for k, v in PHONES.items():
@@ -361,43 +396,54 @@ def _word_matches(word: str, text: str) -> bool:
 
 def _find_phone_slug(query: str):
     """ইনডেক্সে ফোন খোঁজা — ঠিক নাম মিললে সেটাই, না হলে সব শব্দ মেলে এমন সবচেয়ে ছোট নাম।
-    নামে ব্র্যান্ড লেখা না থাকলেও মেলে (যেমন 'Samsung Galaxy S II' → 'Galaxy S II')।"""
+    নামে ব্র্যান্ড লেখা না থাকলেও মেলে (যেমন 'Samsung Galaxy S II' → 'Galaxy S II')।
+    তবে ব্র্যান্ড লেখা থাকলে অন্য ব্র্যান্ডের ফোন কখনো আসবে না —
+    'Tecno Spark 7' লিখলে HTC-র ফোন আসা চলবে না।"""
     index = _load_phones_index()
     if not index:
         return None
     q = " ".join(query.lower().split())
     queries = [q]
     # ব্র্যান্ড শব্দটা বাদ দিয়েও খোঁজা — ডাটাবেজের অনেক নামে ব্র্যান্ড লেখা নেই
-    brand_words = {"samsung", "xiaomi", "redmi", "realme", "oneplus", "google", "pixel",
-                   "nokia", "motorola", "sony", "apple", "iphone", "huawei", "honor",
-                   "oppo", "vivo", "iqoo", "nothing", "infinix", "tecno", "itel", "poco"}
     parts = q.split()
-    if parts and parts[0] in brand_words and len(parts) > 1:
+    query_brand = parts[0] if parts and parts[0] in KNOWN_BRAND_WORDS else None
+    if query_brand and len(parts) > 1:
         queries.append(" ".join(parts[1:]))
     for qq in queries:
         # ১. ঠিক নাম
         for name, slug in index:
-            if name == qq:
+            if name == qq and not _has_other_brand(name + " " + slug, query_brand):
                 return slug
         # ২. স্লাগ ঠিক
         slug_q = qq.replace(" ", "-")
         for name, slug in index:
-            if slug == slug_q:
+            if slug == slug_q and not _has_other_brand(name + " " + slug, query_brand):
                 return slug
     for qq in queries:
         # ৩. সব শব্দ মেলে এমন সবচেয়ে ছোট নাম
-        slug = _find_phone_slug_in(qq, index)
+        slug = _find_phone_slug_in(qq, index, query_brand)
         if slug:
             return slug
     return None
 
 
-def _find_phone_slug_in(q: str, index) -> str | None:
+def _has_other_brand(name: str, keep: str | None) -> bool:
+    """নামে keep ছাড়া অন্য কোনো ব্র্যান্ডের নাম আছে কিনা।"""
+    tokens = set(re.split(r"[^a-z0-9]+", name.lower()))
+    for b in KNOWN_BRAND_WORDS:
+        if b != keep and b in tokens:
+            return True
+    return False
+
+
+def _find_phone_slug_in(q: str, index, keep_brand: str | None = None) -> str | None:
     tokens = [t for t in q.split() if len(t) >= 2 or t.isdigit()]
     if not tokens:
         return None
     best = None
     for name, slug in index:
+        if _has_other_brand(name + " " + slug, keep_brand):
+            continue
         if all(_word_matches(t, name) for t in tokens):
             if best is None or len(name) < len(best[0]):
                 best = (name, slug)
@@ -571,6 +617,17 @@ def _gsmab_fetch_specs(slug: str):
                 if not k:
                     continue
                 specs[k] = _clean_html(v)
+            # দাম: পাতার JSON-LD-তে থাকে (যেমন 13490 BDT)
+            pm = re.search(r'"price"\s*:\s*"?([\d,]+(?:\.\d+)?)"?', r.text)
+            cm = re.search(r'"priceCurrency"\s*:\s*"([A-Z]{3})"', r.text)
+            if pm:
+                price = pm.group(1).replace(",", "")
+                try:
+                    price_n = int(float(price))
+                    cur = cm.group(1) if cm else ""
+                    specs["Price"] = f"৳{price_n:,}" if cur == "BDT" else f"{price_n:,} {cur}".strip()
+                except ValueError:
+                    pass
             # আসল ফোনের পাতা হতে হবে — Chipset বা Model থাকতেই হবে
             if "Chipset" in specs or "Model" in specs:
                 return specs
@@ -586,10 +643,7 @@ def _gsmab_slug_candidates(query: str):
     slug = re.sub(r"[^a-z0-9]+", "-", q).strip("-")
     cands = [slug]
     parts = q.split()
-    brand_words = {"samsung", "xiaomi", "redmi", "realme", "oneplus", "google", "pixel",
-                   "nokia", "motorola", "sony", "apple", "iphone", "huawei", "honor",
-                   "oppo", "vivo", "iqoo", "nothing", "infinix", "tecno", "itel", "poco"}
-    if parts and parts[0] in brand_words and len(parts) > 1:
+    if parts and parts[0] in KNOWN_BRAND_WORDS and len(parts) > 1:
         cands.append(re.sub(r"[^a-z0-9]+", "-", " ".join(parts[1:])).strip("-"))
     if parts and parts[0] in ("redmi", "poco"):
         cands.append("xiaomi-" + slug)
@@ -668,10 +722,13 @@ def _format_gsmab_specs(specs: dict, query: str) -> str:
     bm = re.search(r"([\d,]+)\s*mAh", specs.get("Battery Capacity") or "")
     if bm:
         lines.append(f"🔋 ব্যাটারি: {bm.group(1)} mAh")
+    if specs.get("Price"):
+        lines.append(f"💰 দাম: {specs['Price']} (বাংলাদেশ)")
     info = "\n".join(lines)
 
     os_name = specs.get("Operating System") or ""
-    if os_name and "android" not in os_name.lower():
+    category = specs.get("Category") or ""
+    if (os_name and "android" not in os_name.lower()) or "feature" in category.lower() or "basic" in category.lower():
         return (
             info + "\n\n"
             "ℹ️ এই ফোনে Android নেই — এটা ফিচার ফোন।\n"
@@ -709,11 +766,15 @@ def gsmab_reply(msg: str):
 
 
 def live_phone_reply(msg: str) -> str:
-    """ফোনের তথ্য: TechAPI ডাটাবেজ → GSMArena BD (আসল স্পেসিফিকেশন) → Wikipedia → ব্র্যান্ড নিয়ম।"""
-    reply = techapi_reply(msg)
+    """ফোনের তথ্য: TechAPI ডাটাবেজ → GSMArena BD (আসল স্পেসিফিকেশন) → Wikipedia → ব্র্যান্ড নিয়ম।
+    প্রথমে বানান ঠিক করা হয় (Techno → Tecno), যাতে ভুল বানানেও ঠিক ফোন আসে।"""
+    msg = normalize_query(msg)
+    # GSMArena BD আগে — ওদের তথ্য সবচেয়ে নির্ভুল; না থাকলে TechAPI ডাটাবেজ
+    # (২০০২-এর পুরনো ফোনগুলো ওখানেই আছে), তারপর Wikipedia, তারপর ব্র্যান্ড নিয়ম।
+    reply = gsmab_reply(msg)
     if reply:
         return reply
-    reply = gsmab_reply(msg)
+    reply = techapi_reply(msg)
     if reply:
         return reply
     found = wiki_lookup(msg)
