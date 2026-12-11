@@ -561,6 +561,22 @@ def _format_phone_record(d: dict, query: str) -> str:
     )
 
 
+ANCIENT_SOCS = {
+    # ২০১৬-এর আগের চিপ — নতুন ফোনে এগুলো থাকতে পারে না
+    "mt6582", "mt6592", "mt6572", "mt6589", "mt6595", "mt6577", "mt6580",
+    "snapdragon 200", "snapdragon 400", "snapdragon 410", "snapdragon 425",
+    "snapdragon 615", "snapdragon 616", "snapdragon 617",
+    "exynos 4412", "exynos 3470", "exynos 5430",
+    "kirin 910", "kirin 920", "kirin 930",
+    "helio x10", "helio p10", "mt6795",
+}
+
+
+def _soc_is_ancient(soc_name: str) -> bool:
+    s = (soc_name or "").lower()
+    return any(a in s for a in ANCIENT_SOCS)
+
+
 def techapi_reply(msg: str):
     """TechAPI ডাটাবেজে ফোন খুঁজে উত্তর বানানো। না মিললে None।"""
     slug = _find_phone_slug(msg)
@@ -570,11 +586,16 @@ def techapi_reply(msg: str):
     if not rec:
         return None
     # ভ্যারিয়েন্ট রেকর্ড হলে আসল মডেলের রেকর্ডটা নাও (যেমন nokia-3310-... → 3310)
+    # — তবে আসল রেকর্ডের চিপ যদি ২০১৩-র মতো পুরনো হয় আর ভ্যারিয়েন্টেরটা নতুন হয়,
+    # তাহলে আসল রেকর্ডটা ভুল (যেমন Vivo Y22-র আসল রেকর্ডে MT6582) — ভ্যারিয়েন্টই রাখো।
     base = rec.get("base_model_slug")
     if base and base != slug:
         base_rec = _fetch_phone_record(base)
         if base_rec:
-            rec = base_rec
+            base_soc = ((base_rec.get("soc") or {}).get("name") or "")
+            var_soc = ((rec.get("soc") or {}).get("name") or "")
+            if not (_soc_is_ancient(base_soc) and not _soc_is_ancient(var_soc)):
+                rec = base_rec
     return _format_phone_record(rec, msg)
 
 
@@ -601,8 +622,8 @@ def _clean_html(s: str) -> str:
 
 def _gsmab_fetch_specs(slug: str):
     """একটা স্লাগের পাতা থেকে স্পেসিফিকেশন টেবিল পড়া। আসল ফোনের পাতা না হলে None।
-    সাইটটা মাঝে মাঝে অসম্পূর্ণ পাতা দেয়, তাই ৩ বার চেষ্টা করা হয়।"""
-    for attempt in range(3):
+    সাইটটা মাঝে মাঝে অসম্পূর্ণ পাতা দেয়, তাই ৫ বার চেষ্টা করা হয়।"""
+    for attempt in range(5):
         try:
             r = requests.get(f"{GSMABD_BASE}/{slug}/", headers=GSMABD_HEADERS, timeout=15)
             if r.status_code != 200:
@@ -628,13 +649,13 @@ def _gsmab_fetch_specs(slug: str):
                     specs["Price"] = f"৳{price_n:,}" if cur == "BDT" else f"{price_n:,} {cur}".strip()
                 except ValueError:
                     pass
-            # আসল ফোনের পাতা হতে হবে — Chipset বা Model থাকতেই হবে
-            if "Chipset" in specs or "Model" in specs:
+            # আসল ফোনের পাতা হতে হবে — Chipset থাকতেই হবে (অসম্পূর্ণ পাতায় থাকে না)
+            if "Chipset" in specs:
                 return specs
         except Exception as e:
             logger.warning("gsmab fetch failed for %s: %s", slug, e)
-        if attempt < 2:
-            time.sleep(1)
+        if attempt < 4:
+            time.sleep(1.5)
     return None
 
 
@@ -765,18 +786,52 @@ def gsmab_reply(msg: str):
     return _format_gsmab_specs(specs, msg)
 
 
+def _chip_tokens(line: str):
+    """চিপের লাইন থেকে মডেল টোকেন বের করা (Snapdragon 450 → {450}, Helio G85 → {g85})।"""
+    t = line.lower()
+    for w in ("qualcomm", "mediatek", "samsung", "exynos", "unisoc", "huawei", "hisilicon",
+              "spreadtrum", "apple", "google", "tensor", "adreno", "mali", "powervr",
+              "ge8320", "mc2", "mc9", "mp2", "mp1"):
+        t = t.replace(w, " ")
+    return {x for x in re.findall(r"[a-z]*\d+[a-z]*", t) if len(x) >= 2}
+
+
+def _merge_ram_storage(main: str, extra: str) -> str:
+    """দুই উৎসের RAM/স্টোরেজ ভ্যারিয়েন্ট এক করা — তবে শুধু চিপ মিললে।
+    যেমন Redmi 5: দুই উৎসেই Snapdragon 450, তাই RAM 2/3 + 2/4 → 2/3/4 GB।
+    চিপ না মিললে (যেমন Vivo Y22-তে একটায় G85, আরেকটায় ভুল MT6582)
+    এক করা হয় না — ভুল তথ্য ঢুকবে না।"""
+    def _nums(line: str):
+        return {int(x) for x in re.findall(r"\d+", line.split(":", 1)[1])} if ":" in line else set()
+    mchip = next((l for l in main.split("\n") if l.startswith("⚙️ চিপ:")), "")
+    echip = next((l for l in extra.split("\n") if l.startswith("⚙️ চিপ:")), "")
+    if not mchip or not echip or not (_chip_tokens(mchip) & _chip_tokens(echip)):
+        return main
+    lines = main.split("\n")
+    extra_lines = extra.split("\n")
+    for key in ("🧠 RAM:", "💾 স্টোরেজ:"):
+        mline = next((l for l in lines if l.startswith(key)), None)
+        eline = next((l for l in extra_lines if l.startswith(key)), None)
+        if mline and eline:
+            nums = _nums(mline) | _nums(eline)
+            if nums:
+                lines[lines.index(mline)] = f"{key} {' / '.join(str(x) for x in sorted(nums))} GB"
+    return "\n".join(lines)
+
+
 def live_phone_reply(msg: str) -> str:
-    """ফোনের তথ্য: TechAPI ডাটাবেজ → GSMArena BD (আসল স্পেসিফিকেশন) → Wikipedia → ব্র্যান্ড নিয়ম।
-    প্রথমে বানান ঠিক করা হয় (Techno → Tecno), যাতে ভুল বানানেও ঠিক ফোন আসে।"""
+    """ফোনের তথ্য: GSMArena BD → TechAPI ডাটাবেজ (২০০২ থেকে আজ) → Wikipedia → ব্র্যান্ড নিয়ম।
+    প্রথমে বানান ঠিক করা হয় (Techno → Tecno), যাতে ভুল বানানেও ঠিক ফোন আসে।
+    দুই উৎসের RAM/স্টোরেজ ভ্যারিয়েন্ট এক করা হয় — কোনো ভ্যারিয়েন্ট বাদ যায় না।"""
     msg = normalize_query(msg)
     # GSMArena BD আগে — ওদের তথ্য সবচেয়ে নির্ভুল; না থাকলে TechAPI ডাটাবেজ
     # (২০০২-এর পুরনো ফোনগুলো ওখানেই আছে), তারপর Wikipedia, তারপর ব্র্যান্ড নিয়ম।
-    reply = gsmab_reply(msg)
-    if reply:
-        return reply
-    reply = techapi_reply(msg)
-    if reply:
-        return reply
+    gsm = gsmab_reply(msg)
+    tec = techapi_reply(msg)
+    if gsm:
+        return _merge_ram_storage(gsm, tec) if tec else gsm
+    if tec:
+        return tec
     found = wiki_lookup(msg)
     gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
     brand = detect_brand(msg)
