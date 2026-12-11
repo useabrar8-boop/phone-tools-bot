@@ -63,12 +63,25 @@ def model_pages_link(name: str | None) -> str:
     return f"🔎 এই ফোনের TWRP/XDA পেজ: https://www.google.com/search?q={q}\n\n"
 
 
+HUAWEI_ROOT_LINE = (
+    "🌱 <b>রুট:</b> এই ফোনে রুট হবে না — বুটলোডার না খুললে Magisk-এর প্যাচ করা "
+    "ফাইল বসানো যায় না, আর Huawei ২০১৮-র পর অফিসিয়াল আনলক বন্ধ করে দিয়েছে। "
+    "তাই নতুন Huawei/Honor ফোনে রুট করা যায় না।\n\n"
+)
+
+
 def root_line_for(*texts) -> str:
-    """ফোনের নামে Samsung থাকলে Samsung-এর রুট লাইন (AP + Odin), নাহলে সাধারণ লাইন।
-    ব্র্যান্ড দেখে নিয়ম বদলায় — মডেল ধরে ধরে নয়, সব Samsung-এ একই নিয়ম।
-    সাথে ওই মডেলের TWRP/XDA পেজের লিংক — ইন্টারনেট থেকে আসল পেজে যাওয়া যায়।"""
+    """ফোনের নামে Samsung থাকলে Samsung-এর রুট লাইন (AP + Odin), Huawei/Honor হলে
+    রুট হয় না (বুটলোডার বন্ধ), নাহলে সাধারণ লাইন। ব্র্যান্ড দেখে নিয়ম বদলায় —
+    মডেল ধরে ধরে নয়। সাথে ওই মডেলের TWRP/XDA পেজের লিংক — ইন্টারনেট থেকে আসল
+    পেজে যাওয়া যায়।"""
     joined = " ".join(t for t in texts if t).lower()
-    base = SAMSUNG_ROOT_LINE if "samsung" in joined else ROOT_LINE
+    if "huawei" in joined or "honor" in joined:
+        base = HUAWEI_ROOT_LINE
+    elif "samsung" in joined:
+        base = SAMSUNG_ROOT_LINE
+    else:
+        base = ROOT_LINE
     name = next((t for t in reversed(texts) if t), None)
     return base + model_pages_link(name)
 KERNELSU_URL = "https://github.com/tiann/KernelSU/releases"
@@ -1052,6 +1065,18 @@ def build_guide(phone: str | None, year: int | None = None) -> str:
     if phone:
         head += f"📱 ফোন: <b>{phone}</b>\n\n"
     brand = detect_brand(phone) if phone else None
+    if phone and ("huawei" in phone.lower() or "honor" in phone.lower()):
+        # Huawei/Honor-এ বুটলোডার খোলা যায় না — ৮ ধাপের গাইড দেখিয়ে লাভ নেই,
+        # ধাপগুলো করা যাবে না। সোজা কারণটা লিখে TWRP/XDA পেজের লিংক দাও।
+        return (
+            head
+            + "⚠️ <b>এই ফোনে রুট করা যাবে না।</b>\n"
+            "Huawei ২০১৮-র পর অফিসিয়াল বুটলোডার আনলক বন্ধ করে দিয়েছে — "
+            "তাই বুটলোডার খোলা যায় না, আর বুটলোডার না খুললে Magisk রুটও হয় না। "
+            "কোনো অ্যাপ বা এক ক্লিকের টুল দিয়ে এই ফোন রুট করা যায় না — "
+            "যে বলে পারবে, সে ভুল বলছে।\n\n"
+            + model_pages_link(phone)
+        )
     unlock_step = (
         brand[0] if brand else
         "Developer options-এ OEM unlocking চালু করে কম্পিউটারে লেখো: "
