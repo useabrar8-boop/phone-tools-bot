@@ -191,7 +191,8 @@ BRANDS = [
         ("infinix", "tecno", "itel"),
         "কিছু মডেলে fastboot flashing unlock চলে; অনেক মডেলে SP Flash Tool "
         "লাগে। সব ডাটা মুছে যাবে।",
-        "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজতে হবে।",
+        "Tecno/Infinix (Transsion) সাধারণত কার্নেল সোর্স প্রকাশ করে না — "
+        "GitHub-এ মডেলের নাম + kernel source লিখে খুঁজে দেখতে হবে।",
     ),
     (
         ("vivo", "iqoo"),
@@ -531,9 +532,188 @@ def techapi_reply(msg: str):
     return _format_phone_record(rec, msg)
 
 
+# ---------- GSMArena BD: আসল স্পেসিফিকেশন (TechAPI-তে নেই এমন ফোনের জন্য) ----------
+# আসল GSMArena (gsmarena.com) বটদের Turnstile চেক দিয়ে আটকে দেয়, তাই
+# ওদের বাংলাদেশের সাইট (gsmarena.com.bd) থেকে নেওয়া হয় — একই তথ্য,
+# স্লাগ দিয়ে সরাসরি পাতা খোলে, কোনো লগইন লাগে না।
+
+GSMABD_BASE = "https://www.gsmarena.com.bd"
+GSMABD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+_gsmab_cache: dict = {}
+
+
+def _clean_html(s: str) -> str:
+    s = re.sub(r"<[^>]+>", "", s)
+    s = s.replace("&amp;", "&").replace("&nbsp;", " ").replace("&#039;", "'").replace("&quot;", '"')
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _gsmab_fetch_specs(slug: str):
+    """একটা স্লাগের পাতা থেকে স্পেসিফিকেশন টেবিল পড়া। আসল ফোনের পাতা না হলে None।
+    সাইটটা মাঝে মাঝে অসম্পূর্ণ পাতা দেয়, তাই ৩ বার চেষ্টা করা হয়।"""
+    for attempt in range(3):
+        try:
+            r = requests.get(f"{GSMABD_BASE}/{slug}/", headers=GSMABD_HEADERS, timeout=15)
+            if r.status_code != 200:
+                continue
+            rows = re.findall(
+                r'<td class="specs_name">(.*?)</td>\s*<td class="specs_name2">(.*?)</td>',
+                r.text, re.S,
+            )
+            specs = {}
+            for k, v in rows:
+                k = _clean_html(k)
+                if not k:
+                    continue
+                specs[k] = _clean_html(v)
+            # আসল ফোনের পাতা হতে হবে — Chipset বা Model থাকতেই হবে
+            if "Chipset" in specs or "Model" in specs:
+                return specs
+        except Exception as e:
+            logger.warning("gsmab fetch failed for %s: %s", slug, e)
+        if attempt < 2:
+            time.sleep(1)
+    return None
+
+
+def _gsmab_slug_candidates(query: str):
+    q = " ".join(query.lower().split())
+    slug = re.sub(r"[^a-z0-9]+", "-", q).strip("-")
+    cands = [slug]
+    parts = q.split()
+    brand_words = {"samsung", "xiaomi", "redmi", "realme", "oneplus", "google", "pixel",
+                   "nokia", "motorola", "sony", "apple", "iphone", "huawei", "honor",
+                   "oppo", "vivo", "iqoo", "nothing", "infinix", "tecno", "itel", "poco"}
+    if parts and parts[0] in brand_words and len(parts) > 1:
+        cands.append(re.sub(r"[^a-z0-9]+", "-", " ".join(parts[1:])).strip("-"))
+    if parts and parts[0] in ("redmi", "poco"):
+        cands.append("xiaomi-" + slug)
+    return cands
+
+
+def _gsmab_lookup(model: str):
+    """মডেলের নাম দিয়ে GSMArena BD-তে খোঁজা। না মিললে None।"""
+    key = norm(model)
+    if key in _gsmab_cache:
+        return _gsmab_cache[key]
+    result = None
+    words = [w for w in re.split(r"\s+", key) if len(w) > 1]
+    for slug in _gsmab_slug_candidates(model):
+        specs = _gsmab_fetch_specs(slug)
+        if not specs:
+            continue
+        name = (specs.get("Name") or "") + " " + (specs.get("Model") or "")
+        if all(_word_matches(w, name.lower()) for w in words):
+            result = specs
+            break
+    # শুধু পাওয়া গেলেই ক্যাশে রাখা — নেটওয়ার্কে একবার ফেল করলে
+    # পরে আবার চেষ্টা করতে পারবে, ভুল করে "নেই" আটকে থাকবে না
+    if result is not None:
+        _gsmab_cache[key] = result
+    return result
+
+
+def _gb_list(s: str):
+    return sorted({int(x) for x in re.findall(r"(\d+)\s*GB", s or "")})
+
+
+def _format_gsmab_specs(specs: dict, query: str) -> str:
+    """GSMArena BD-র স্পেসিফিকেশন থেকে বাংলায় ফোনের তথ্য + রুট/বুটলোডার নিয়ম।"""
+    name = specs.get("Name") or query
+    lines = [f"📱 <b>{name}</b>\n"]
+    year = re.search(r"(19|20)\d\d", specs.get("Launch") or "")
+    if year:
+        lines.append(f"📅 রিলিজ: {year.group(0)} সাল")
+    os_v = specs.get("OS Version")
+    ui = specs.get("User Interface (ui)")
+    if os_v:
+        lines.append(f"💿 সিস্টেম: Android {os_v}" + (f" ({ui})" if ui else ""))
+    chip = specs.get("Chipset")
+    gpu = specs.get("Graphics (GPU)")
+    if chip:
+        lines.append(f"⚙️ চিপ: {chip}" + (f" ({gpu})" if gpu else ""))
+    ram = _gb_list(specs.get("RAM"))
+    storage = _gb_list(specs.get("Internal Storage"))
+    if ram:
+        lines.append(f"🧠 RAM: {' / '.join(str(x) for x in ram)} GB")
+    if storage:
+        lines.append(f"💾 স্টোরেজ: {' / '.join(str(x) for x in storage)} GB")
+    size = specs.get("Display Size") or ""
+    dtype = specs.get("Display Type") or ""
+    res = specs.get("Display Resolution") or ""
+    dparts = []
+    m = re.search(r"([\d.]+)\s*inches", size)
+    if m:
+        dparts.append(f"{m.group(1)} ইঞ্চি")
+    if dtype:
+        dparts.append(dtype)
+    if res:
+        dparts.append(res.split(",")[0])
+    if dparts:
+        lines.append("🖥️ ডিসপ্লে: " + ", ".join(dparts))
+    cam = specs.get("Primary Camera") or ""
+    selfie = specs.get("Selfie Camera") or ""
+    if cam:
+        mm = re.search(r"(\d+)\s*MP", cam)
+        cam_line = f"📷 ক্যামেরা: {mm.group(1)} MP" if mm else f"📷 ক্যামেরা: {cam}"
+        sm = re.search(r"(\d+)\s*MP", selfie)
+        if sm:
+            cam_line += f" + সেলফি {sm.group(1)} MP"
+        lines.append(cam_line)
+    bm = re.search(r"([\d,]+)\s*mAh", specs.get("Battery Capacity") or "")
+    if bm:
+        lines.append(f"🔋 ব্যাটারি: {bm.group(1)} mAh")
+    info = "\n".join(lines)
+
+    os_name = specs.get("Operating System") or ""
+    if os_name and "android" not in os_name.lower():
+        return (
+            info + "\n\n"
+            "ℹ️ এই ফোনে Android নেই — এটা ফিচার ফোন।\n"
+            "তাই এতে রুট, বুটলোডার আনলক, TWRP বা কাস্টম রমের ব্যাপার নেই — "
+            "এই ফোনে শুধু উপরের তথ্যগুলোই প্রযোজ্য।\n\n"
+            "আরেকটা ফোনের নাম লিখে পাঠাও।"
+        )
+
+    brand_rule = detect_brand(query) or detect_brand(name)
+    gh = "https://github.com/search?q=" + "+".join(query.split()) + "+kernel+source&type=repositories"
+    unlock_line = (
+        f"🔓 <b>বুটলোডার:</b> {brand_rule[0]}\n\n" if brand_rule else
+        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
+    )
+    kernel_line = (
+        f"🧠 <b>কার্নেল সোর্স:</b> {brand_rule[1]} — না থাকলে খুঁজো: {gh}\n\n"
+        if brand_rule else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
+    )
+    return (
+        info + "\n\n"
+        + unlock_line
+        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + kernel_line
+        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
+        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+    )
+
+
+def gsmab_reply(msg: str):
+    """GSMArena BD থেকে ফোনের আসল স্পেসিফিকেশন এনে উত্তর বানানো। না মিললে None।"""
+    specs = _gsmab_lookup(msg)
+    if not specs:
+        return None
+    return _format_gsmab_specs(specs, msg)
+
+
 def live_phone_reply(msg: str) -> str:
-    """ফোনের তথ্য: প্রথমে TechAPI ডাটাবেজ (২০০২ থেকে আজ), তারপর Wikipedia, তারপর ব্র্যান্ড নিয়ম।"""
+    """ফোনের তথ্য: TechAPI ডাটাবেজ → GSMArena BD (আসল স্পেসিফিকেশন) → Wikipedia → ব্র্যান্ড নিয়ম।"""
     reply = techapi_reply(msg)
+    if reply:
+        return reply
+    reply = gsmab_reply(msg)
     if reply:
         return reply
     found = wiki_lookup(msg)
