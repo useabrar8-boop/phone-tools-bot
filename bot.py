@@ -24,7 +24,16 @@ import time
 from datetime import date, timedelta
 
 import requests
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    Update,
+    WebAppInfo,
+)
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -2072,14 +2081,18 @@ async def newphones_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def myphone_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "📱 <b>আমার ফোনের তথ্য</b>\n\n"
-        "নিচের বোতামটা চাপো — টেলিগ্রামের ভেতরেই একটা পেজ খুলবে, "
+        "নিচে কিবোর্ডে আসা 📱 আমার ফোন দেখো বোতামটা চাপো — টেলিগ্রামের ভেতরেই একটা পেজ খুলবে, "
         "আর তোমার ফোন নিজে থেকে জানিয়ে দেবে এটা কোন মডেল, Android ভার্সন কত। "
         "তারপর বট ওই ফোনের পুরো তথ্য দেখাবে — চিপ, RAM, স্টোরেজ, ক্যামেরা, ব্যাটারি, দাম, "
         "আর রুট করা যায় কিনা।\n\n"
         "🔒 পেজটা শুধু মডেল আর Android ভার্সনটুকুই পড়ে — ছবি, কনট্যাক্ট, লোকেশন বা ফাইলে হাত দেয় না।"
     )
-    keyboard = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("📱 আমার ফোন দেখো", web_app=WebAppInfo(url=MINIAPP_URL))]]
+    # মেসেজের নিচের (inline) বোতাম থেকে খোলা পেজ sendData পাঠাতে পারে না —
+    # টেলিগ্রামের নিয়ম: sendData শুধু কিবোর্ড বোতাম থেকে খোলা পেজেই চলে।
+    keyboard = ReplyKeyboardMarkup(
+        [[KeyboardButton("📱 আমার ফোন দেখো", web_app=WebAppInfo(url=MINIAPP_URL))]],
+        one_time_keyboard=True,
+        resize_keyboard=True,
     )
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
 
@@ -2104,7 +2117,10 @@ async def on_web_app_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "full": model,
             "android_version": str(info.get("android_version") or "?"),
         }
-    msg = await update.message.reply_text("🔍 তোমার ফোনের তথ্য খুঁজছি — একটু অপেক্ষা করো…")
+    msg = await update.message.reply_text(
+        "🔍 তোমার ফোনের তথ্য খুঁজছি — একটু অপেক্ষা করো…",
+        reply_markup=ReplyKeyboardRemove(),
+    )
     text, _found = myphone_lookup_text(model, detected)
     await msg.edit_text(text, parse_mode="HTML", reply_markup=main_menu())
 
