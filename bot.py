@@ -492,6 +492,10 @@ def _format_phone_record(d: dict, query: str) -> str:
     if ram and storage:
         ram_opts = sorted({s for s in storage if s <= ram})
         storage_opts = [s for s in storage if s > ram]
+    # স্টোরেজ 8GB-র নিচে হয় না বললেই চলে — 2/4-এর মতো ছোট সংখ্যা থাকলে সেটা RAM-এর
+    # সংখ্যা ভুল করে স্টোরেজে ঢুকে গেছে (যেমন Galaxy J5-এ [2,16]) — বড় সংখ্যা থাকলে ছোটটা বাদ দাও।
+    if any(s >= 8 for s in storage_opts):
+        storage_opts = [s for s in storage_opts if s >= 8]
     disp = d.get("display") or {}
     size = disp.get("size_inch")
     res = disp.get("resolution")
@@ -676,6 +680,9 @@ def _gsmab_slug_candidates(query: str):
     parts = q.split()
     if parts and parts[0] in KNOWN_BRAND_WORDS and len(parts) > 1:
         cands.append(re.sub(r"[^a-z0-9]+", "-", " ".join(parts[1:])).strip("-"))
+    if parts and parts[0] == "samsung" and "galaxy" not in parts and len(parts) > 1:
+        # "Samsung J5" লিখলে আসল স্লাগ "samsung-galaxy-j5" হয়
+        cands.append("samsung-galaxy-" + "-".join(parts[1:]))
     if parts and parts[0] in ("redmi", "poco"):
         cands.append("xiaomi-" + slug)
     return cands
@@ -704,7 +711,12 @@ def _gsmab_lookup(model: str):
 
 
 def _gb_list(s: str):
-    return sorted({int(x) for x in re.findall(r"(\d+)\s*GB", s or "")})
+    """'8 GB, 1.5 GB RAM' থেকে [1.5, 8] — দশমিকও ঠিক থাকে (1.5 GB → 5 GB নয়)।"""
+    out = []
+    for x in re.findall(r"(\d+(?:\.\d+)?)\s*GB", s or ""):
+        v = float(x)
+        out.append(int(v) if v == int(v) else v)
+    return sorted(set(out))
 
 
 def _format_gsmab_specs(specs: dict, query: str) -> str:
@@ -812,7 +824,12 @@ def _merge_ram_storage(main: str, extra: str) -> str:
     চিপ না মিললে (যেমন Vivo Y22-তে একটায় G85, আরেকটায় ভুল MT6582)
     এক করা হয় না — ভুল তথ্য ঢুকবে না।"""
     def _nums(line: str):
-        return {int(x) for x in re.findall(r"\d+", line.split(":", 1)[1])} if ":" in line else set()
+        vals = set()
+        for x in re.findall(r"\d+(?:\.\d+)?", line.split(":", 1)[1] if ":" in line else ""):
+            v = float(x)
+            vals.add(int(v) if v == int(v) else v)
+        # 1 আর 1.5 দুটোই থাকলে 1-টা 1.5-এর কাটা সংখ্যা — 1.5-ই রাখো
+        return {v for v in vals if not (isinstance(v, int) and any(isinstance(w, float) and int(w) == v for w in vals))}
     mchip = next((l for l in main.split("\n") if l.startswith("⚙️ চিপ:")), "")
     echip = next((l for l in extra.split("\n") if l.startswith("⚙️ চিপ:")), "")
     if not mchip or not echip or not (_chip_tokens(mchip) & _chip_tokens(echip)):
