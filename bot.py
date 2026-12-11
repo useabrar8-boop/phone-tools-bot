@@ -14,6 +14,7 @@
 
 import json
 import logging
+from urllib.parse import quote_plus
 import os
 import re
 import time
@@ -52,11 +53,24 @@ SAMSUNG_ROOT_LINE = (
     "বসিয়ে ফোনে বসাতে হয়। Samsung-এ fastboot চলে না, Odin দিয়েই বসাতে হয়।\n\n"
 )
 
+def model_pages_link(name: str | None) -> str:
+    """ওই মডেলের TWRP/XDA পেজের লিংক — ইন্টারনেট থেকে ওই ফোনের আসল পেজে যাওয়া যায়।
+    একই মডেলের ভ্যারিয়েন্ট আলাদা হয় (যেমন J500F না J500H) — তাই লিংকটা সার্চের:
+    ফলোয়ার নিজের মডেল নম্বর (Settings > About phone) মিলিয়ে ঠিক ফাইলটা নেবে।"""
+    if not name:
+        return ""
+    q = quote_plus(f"{name} TWRP root XDA")
+    return f"🔎 এই ফোনের TWRP/XDA পেজ: https://www.google.com/search?q={q}\n\n"
+
+
 def root_line_for(*texts) -> str:
     """ফোনের নামে Samsung থাকলে Samsung-এর রুট লাইন (AP + Odin), নাহলে সাধারণ লাইন।
-    ব্র্যান্ড দেখে নিয়ম বদলায় — মডেল ধরে ধরে নয়, সব Samsung-এ একই নিয়ম।"""
+    ব্র্যান্ড দেখে নিয়ম বদলায় — মডেল ধরে ধরে নয়, সব Samsung-এ একই নিয়ম।
+    সাথে ওই মডেলের TWRP/XDA পেজের লিংক — ইন্টারনেট থেকে আসল পেজে যাওয়া যায়।"""
     joined = " ".join(t for t in texts if t).lower()
-    return SAMSUNG_ROOT_LINE if "samsung" in joined else ROOT_LINE
+    base = SAMSUNG_ROOT_LINE if "samsung" in joined else ROOT_LINE
+    name = next((t for t in reversed(texts) if t), None)
+    return base + model_pages_link(name)
 KERNELSU_URL = "https://github.com/tiann/KernelSU/releases"
 TWRP_URL = "https://twrp.me/Devices/"
 
@@ -290,6 +304,17 @@ def detect_brand(text: str):
     return None
 
 
+def unlock_line_for(brand_rule, year: int | None) -> str:
+    """ব্র্যান্ডের আনলক লাইন — ২০১৩-এর আগের Samsung-এ Knox ছিলই না (Knox শুরু ২০১৩-তে),
+    তাই ওই ফোনগুলোতে Knox-এর লাইনটা বাদ যায়। বছর জানা না থাকলে আগের লেখাই থাকে।"""
+    if brand_rule:
+        txt = brand_rule[0]
+        if year and year < 2013:
+            txt = txt.replace(", Knox ট্রিপ হবে (ওয়ারেন্টি যাবে)", "")
+        return f"🔓 <b>বুটলোডার:</b> {txt}\n\n"
+    return "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
+
+
 def wiki_lookup(model: str):
     """Wikipedia থেকে ফোনের তথ্য আনা। না পেলে None।"""
     key = norm(model)
@@ -337,10 +362,7 @@ def wiki_lookup(model: str):
 def generic_reply(msg: str) -> str:
     gh = "https://github.com/search?q=" + "+".join(msg.split()) + "+kernel+source&type=repositories"
     brand = detect_brand(msg)
-    unlock_line = (
-        f"🔓 <b>বুটলোডার:</b> {brand[0]}\n\n" if brand else
-        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
-    )
+    unlock_line = unlock_line_for(brand, None)
     kernel_line = (
         f"🧠 <b>কার্নেল সোর্স:</b> {brand[1]}\n\n" if brand else ""
     )
@@ -461,17 +483,32 @@ def _has_other_brand(name: str, keep: str | None) -> bool:
 
 
 def _find_phone_slug_in(q: str, index, keep_brand: str | None = None) -> str | None:
-    tokens = [t for t in q.split() if len(t) >= 2 or t.isdigit()]
+    # এক অক্ষরের মডেলও রাখতে হবে (Galaxy S-এর "S") — _word_matches ছোট শব্দ পুরো শব্দ হিসেবে মেলায়।
+    # নামের বাড়তি আসল শব্দ গুনে সাজানো হয়: "Galaxy 3" লিখে "Galaxy Ace 3" আসা চলবে না —
+    # "ace" বাড়তি বলে ওটা দুর্বল মিল; দুর্বল মিল হলে None ফেরে, যাতে পরের সোর্স (Wikipedia)
+    # আসল ফোনটা দিতে পারে। ব্র্যান্ডের শব্দ আর "galaxy" বাড়তি ধরা হয় না (Samsung J5 লিখলে
+    # "Samsung Galaxy J5" আসতেই হবে), আর মডেল কোডের সংখ্যা (1gb, sm-s911b) বাড়তি ধরা হয় না।
+    tokens = [t for t in q.split() if t]
     if not tokens:
         return None
-    best = None
+    filler = set(KNOWN_BRAND_WORDS) | {"galaxy"}
+    best = None  # ((extra, len(name)), name, slug)
     for name, slug in index:
         if _has_other_brand(name + " " + slug, keep_brand):
             continue
-        if all(_word_matches(t, name) for t in tokens):
-            if best is None or len(name) < len(best[0]):
-                best = (name, slug)
-    return best[1] if best else None
+        if not all(_word_matches(t, name) for t in tokens):
+            continue
+        name_toks = set(re.split(r"[^a-z0-9]+", name.lower()))
+        extra = {
+            t for t in name_toks
+            if t and t not in tokens and t not in filler and t.isalpha() and len(t) >= 2
+        }
+        key = (len(extra), len(name))
+        if best is None or key < best[0]:
+            best = (key, name, slug)
+    if best is None or best[0][0] > 0:
+        return None
+    return best[2]
 
 
 def _fetch_phone_record(slug: str):
@@ -571,10 +608,7 @@ def _format_phone_record(d: dict, query: str) -> str:
 
     brand_rule = detect_brand(query) or detect_brand(title)
     gh = "https://github.com/search?q=" + "+".join(query.split()) + "+kernel+source&type=repositories"
-    unlock_line = (
-        f"🔓 <b>বুটলোডার:</b> {brand_rule[0]}\n\n" if brand_rule else
-        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
-    )
+    unlock_line = unlock_line_for(brand_rule, int(rel) if rel and rel.isdigit() else None)
     kernel_line = (
         f"🧠 <b>কার্নেল সোর্স:</b> {brand_rule[1]} — না থাকলে খুঁজো: {gh}\n\n"
         if brand_rule else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
@@ -584,8 +618,7 @@ def _format_phone_record(d: dict, query: str) -> str:
         + unlock_line
         + root_line_for(query, title)
         + kernel_line
-        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
-        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+        + "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
     )
 
 
@@ -796,10 +829,7 @@ def _format_gsmab_specs(specs: dict, query: str) -> str:
 
     brand_rule = detect_brand(query) or detect_brand(name)
     gh = "https://github.com/search?q=" + "+".join(query.split()) + "+kernel+source&type=repositories"
-    unlock_line = (
-        f"🔓 <b>বুটলোডার:</b> {brand_rule[0]}\n\n" if brand_rule else
-        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
-    )
+    unlock_line = unlock_line_for(brand_rule, int(year.group(0)) if year else None)
     kernel_line = (
         f"🧠 <b>কার্নেল সোর্স:</b> {brand_rule[1]} — না থাকলে খুঁজো: {gh}\n\n"
         if brand_rule else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
@@ -809,8 +839,7 @@ def _format_gsmab_specs(specs: dict, query: str) -> str:
         + unlock_line
         + root_line_for(query, name)
         + kernel_line
-        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
-        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+        + "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
     )
 
 
@@ -879,10 +908,8 @@ def live_phone_reply(msg: str) -> str:
     if not found:
         return generic_reply(msg)
     title, extract = found
-    unlock_line = (
-        f"🔓 <b>বুটলোডার:</b> {brand[0]}\n\n" if brand else
-        "🔓 <b>বুটলোডার:</b> OEM unlocking চালু করে <code>fastboot flashing unlock</code>\n\n"
-    )
+    wy = re.search(r"(19|20)\d\d", extract)
+    unlock_line = unlock_line_for(brand, int(wy.group(0)) if wy else None)
     kernel_line = (
         f"🧠 <b>কার্নেল সোর্স:</b> {brand[1]} — না পেলে খুঁজো: {gh}\n\n"
         if brand else f"🧠 <b>কার্নেল সোর্স খুঁজতে:</b> {gh}\n\n"
@@ -893,8 +920,7 @@ def live_phone_reply(msg: str) -> str:
         + unlock_line
         + root_line_for(msg, title)
         + kernel_line
-        + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
-        "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
+        + "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
     )
 
 
@@ -1017,7 +1043,7 @@ WARN_TEXT = (
     "এই বট শুধু তথ্য আর গাইড দেয় — ফোনে কাজটা তোমাকেই করতে হবে।"
 )
 
-def build_guide(phone: str | None) -> str:
+def build_guide(phone: str | None, year: int | None = None) -> str:
     """ফলোয়ারদের জন্য ধাপে ধাপে রুট গাইড — যে ফোনের নাম লেখা হয়েছে, তার আনলক নিয়মসহ।
     প্রতিটা ধাপে কী করবে, ফোনে কী দেখবে, আর ধাপটা হয়েছে কি না বুঝবে কীভাবে —
     সব লেখা থাকে, যাতে একটা ধাপ শেষ করে পরেরটায় যাওয়া যায়।"""
@@ -1031,6 +1057,9 @@ def build_guide(phone: str | None) -> str:
         "Developer options-এ OEM unlocking চালু করে কম্পিউটারে লেখো: "
         "<code>fastboot flashing unlock</code> — ফোনে Yes চাপো।"
     )
+    if year and year < 2013:
+        # ২০১৩-এর আগের Samsung-এ Knox ছিলই না
+        unlock_step = unlock_step.replace(", Knox ট্রিপ হবে (ওয়ারেন্টি যাবে)", "")
     # Samsung-এ fastboot চলে না — সব Samsung-এ Odin + AP ফাইলের নিয়ম (মডেল ধরে ধরে নয়)
     is_samsung = bool(
         (brand is not None and "samsung" in brand[1])
@@ -1042,7 +1071,8 @@ def build_guide(phone: str | None) -> str:
             "এখানে যাও: " + TWRP_URL + " — তোমার ফোনের মডেল লিখে খুঁজে ফাইল নামাও। "
             "Samsung-এর জন্য <b>.tar</b> ফাইল নামাও (Odin দিয়ে বসাতে হয়)। "
             "Primary (Europe) থেকে নামালে বাংলাদেশ থেকে দ্রুত নামে।\n"
-            "✅ হয়েছে বুঝবে: Downloads-এ twrp নামের .tar ফাইলটা আছে।\n\n"
+            + model_pages_link(phone)
+            + "✅ হয়েছে বুঝবে: Downloads-এ twrp নামের .tar ফাইলটা আছে।\n\n"
         )
         step6 = (
             "ধাপ ৬ — <b>TWRP বসাও (Odin দিয়ে)</b>\n"
@@ -1065,7 +1095,8 @@ def build_guide(phone: str | None) -> str:
         step5 = (
             "ধাপ ৫ — <b>TWRP নামাও</b>\n"
             "এখানে যাও: " + TWRP_URL + " — তোমার ফোনের মডেল লিখে খুঁজে ফাইল নামাও। দুই রকম ফাইল থাকে: <b>.img</b> আর <b>installer .zip</b>। প্রথমে .img দিয়ে TWRP চালাতে হয়, তারপর installer .zip দিয়ে TWRP স্থায়ীভাবে বসাতে হয়। Primary (Europe) থেকে নামালে বাংলাদেশ থেকে দ্রুত নামে।\n"
-            "✅ হয়েছে বুঝবে: Downloads-এ twrp নামের ফাইলটা আছে।\n\n"
+            + model_pages_link(phone)
+            + "✅ হয়েছে বুঝবে: Downloads-এ twrp নামের ফাইলটা আছে।\n\n"
         )
         step6 = (
             "ধাপ ৬ — <b>TWRP চালাও</b>\n"
@@ -1129,7 +1160,10 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await q.answer()
     if q.data == "guide":
         # গাইডটা ফোনভেদে বদলায় — শেষ যে মডেলটা লেখা হয়েছে, তার নিয়মসহ দেখাও
-        text = build_guide(context.user_data.get("last_phone"))
+        text = build_guide(
+            context.user_data.get("last_phone"),
+            context.user_data.get("last_phone_year"),
+        )
     else:
         text = SECTIONS.get(q.data, "বেছে নাও।")
     await q.edit_message_text(text, parse_mode="HTML", reply_markup=main_menu())
@@ -1147,8 +1181,15 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     # জানা তালিকায় নেই — Wikipedia + ব্র্যান্ড নিয়ম দিয়ে খুঁজে উত্তর দাও
+    reply = live_phone_reply(msg)
+    ym = re.search(r"📅 রিলিজ: (\d{4}) সাল", reply)
+    if ym:
+        context.user_data["last_phone_year"] = int(ym.group(1))
+    else:
+        ym2 = re.search(r"\b(19|20)\d\d\b", reply)
+        context.user_data["last_phone_year"] = int(ym2.group(0)) if ym2 else None
     await update.message.reply_text(
-        live_phone_reply(msg), parse_mode="HTML", reply_markup=main_menu()
+        reply, parse_mode="HTML", reply_markup=main_menu()
     )
 
 
