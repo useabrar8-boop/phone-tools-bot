@@ -113,6 +113,91 @@ async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="HTML",
     )
 
+
+# ---------- Railway ক্রেডিট (শুধু মালিক দেখবে) ----------
+# বট Railway-র GraphQL API থেকে workspace-এর বাকি ক্রেডিট পড়ে।
+# টোকেন Railway-তে RAILWAY_TOKEN env var হিসেবে বসানো থাকে (কোডে নেই)।
+RAILWAY_API_URL = "https://backboard.railway.com/graphql/v2"
+RAILWAY_TOKEN = os.environ.get("RAILWAY_TOKEN", "")
+
+
+def _railway_graphql(query, variables=None):
+    """Railway GraphQL-এ একটা query পাঠাও। (data, None) বা (None, কারণ) ফেরত দেয়।"""
+    if not RAILWAY_TOKEN:
+        return None, "টোকেন বসানো হয়নি"
+    try:
+        r = requests.post(
+            RAILWAY_API_URL,
+            headers={
+                "Authorization": f"Bearer {RAILWAY_TOKEN}",
+                "Content-Type": "application/json",
+                "User-Agent": "Mozilla/5.0 (phone-tools-bot)",
+            },
+            json={"query": query, "variables": variables or {}},
+            timeout=20,
+        )
+        data = r.json()
+    except Exception:
+        return None, "রেলওয়ের সাথে যোগাযোগ করা যায়নি"
+    if not isinstance(data, dict) or data.get("errors"):
+        logger.warning("Railway API error: %s", data.get("errors") if isinstance(data, dict) else data)
+        return None, "রেলওয়ে থেকে তথ্য পড়া যায়নি"
+    return data.get("data") or {}, None
+
+
+async def credit_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user is None or user.id != OWNER_ID:
+        await update.message.reply_text("এই তথ্য শুধু বটের মালিক দেখতে পারে।")
+        return
+    if not RAILWAY_TOKEN:
+        await update.message.reply_text(
+            "💳 Railway ক্রেডিট দেখতে টোকেন বসানো হয়নি — টোকেনটা বসানো হলে আবার চেষ্টা করো।"
+        )
+        return
+    # ধাপ ১: workspace টোকেন দিয়ে me চলে না — projects থেকে workspaceId বের করো
+    data, _err = _railway_graphql("{ projects { edges { node { workspaceId } } } }")
+    wid = None
+    if data:
+        try:
+            wid = data["projects"]["edges"][0]["node"]["workspaceId"]
+        except (KeyError, IndexError, TypeError):
+            wid = None
+    if not wid:
+        await update.message.reply_text("💳 Railway ক্রেডিট পড়া যায়নি — workspace পাওয়া গেল না।")
+        return
+    # ধাপ ২: ওই workspace-এর ক্রেডিট পড়ো
+    data, err = _railway_graphql(
+        "query W($workspaceId: String) { workspace(workspaceId: $workspaceId) "
+        "{ customer { creditBalance currentUsage remainingUsageCreditBalance "
+        "isTrialing trialDaysRemaining } } }",
+        {"workspaceId": wid},
+    )
+    if err or not data:
+        await update.message.reply_text(f"💳 Railway ক্রেডিট পড়া যায়নি — {err or 'খালি উত্তর এসেছে'}।")
+        return
+    try:
+        cust = data["workspace"]["customer"]
+    except (KeyError, TypeError):
+        await update.message.reply_text("💳 Railway ক্রেডিট পড়া যায়নি — হিসাবের তথ্য পাওয়া গেল না।")
+        return
+    balance = cust.get("remainingUsageCreditBalance")
+    if balance is None:
+        balance = cust.get("creditBalance")
+    used = cust.get("currentUsage")
+    lines = ["💳 <b>Railway ক্রেডিট</b>\n"]
+    if balance is not None:
+        lines.append(f"বাকি: <b>${float(balance):.2f}</b>")
+    if used is not None:
+        lines.append(f"এই মাসে খরচ: <b>${float(used):.2f}</b>")
+    if cust.get("isTrialing"):
+        days = cust.get("trialDaysRemaining")
+        if days is not None:
+            lines.append(f"ট্রায়াল: <b>{days} দিন বাকি</b>")
+    if len(lines) == 1:
+        lines.append("ক্রেডিটের সংখ্যা পাওয়া গেল না।")
+    await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
 MAGISK_URL = "https://github.com/topjohnwu/Magisk/releases"
 ROOT_LINE = (
     "🌱 <b>রুট:</b> প্রথমে Magisk অ্যাপটা ডাউনলোড করো: " + MAGISK_URL
@@ -2122,7 +2207,14 @@ async def on_web_app_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=ReplyKeyboardRemove(),
     )
     text, _found = myphone_lookup_text(model, detected)
-    await msg.edit_text(text, parse_mode="HTML", reply_markup=main_menu())
+    # "খুঁজছি" মেসেজে কিবোর্ড-বাটন (ReplyKeyboardRemove) আছে — Telegram ওই
+    # মেসেজ এডিট করতে দেয় না ("Message can't be edited"), তাই খুঁজে পেলেও
+    # তথ্যটা দেখাতে পারত না। তাই ওটা মুছে নতুন মেসেজে তথ্যটা পাঠাও।
+    try:
+        await msg.delete()
+    except Exception:
+        pass
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
 
 
 async def _post_init(app):
@@ -2150,6 +2242,8 @@ def main():
     app.add_handler(CommandHandler("myphone", myphone_cmd))
     # /users — শুধু মালিকের গোপন কমান্ড; স্ল্যাশ মেনুতে তোলা হয়নি
     app.add_handler(CommandHandler("users", users_cmd))
+    # /credit — শুধু মালিকের গোপন কমান্ড; স্ল্যাশ মেনুতে তোলা হয়নি
+    app.add_handler(CommandHandler("credit", credit_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, on_web_app_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
