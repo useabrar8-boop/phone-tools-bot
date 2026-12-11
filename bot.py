@@ -14,7 +14,9 @@
 
 import json
 import logging
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote_plus
 import os
 import re
@@ -22,7 +24,7 @@ import time
 from datetime import date, timedelta
 
 import requests
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update, WebAppInfo
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -38,6 +40,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+
+# /myphone Mini App-এর ঠিকানা — Railway-তে এই সার্ভিসের public domain বসাতে হয়
+# (MINIAPP_URL env var)। না বসানো থাকলে ডিফল্ট Railway ডোমেইন ধরা হয়।
+MINIAPP_URL = os.environ.get(
+    "MINIAPP_URL", "https://phone-tools-bot-production.up.railway.app/"
+)
 
 MAGISK_URL = "https://github.com/topjohnwu/Magisk/releases"
 ROOT_LINE = (
@@ -1490,6 +1498,170 @@ def newphones_reply() -> str:
     )
 
 
+# ---------- /myphone — নিজের ফোনের তথ্য (Telegram Mini App) ----------
+# সত্যি কথা: চ্যাটে লেখা মেসেজ দিয়ে বট ফোনের কিছুই দেখতে পায় না — Telegram দেয় না।
+# কিন্তু বটের বোতামে খোলা Mini App (টেলিগ্রামের ভেতরের ছোট ওয়েব পেজ) Android-এ
+# User-Agent থেকে ফোনের মডেল + Android ভার্সন পড়তে পারে:
+#   Telegram-Android/11.3.3 (Samsung SM-M336B; Android 14; SDK 34; HIGH)
+# এটুকুই পাওয়া যায় — RAM, স্টোরেজ, চিপ, ক্যামেরা, ব্যাটারি, দাম User-Agent-এ
+# থাকে না। তাই মডেলটা ধরা পড়লে বাকি তথ্য আগের লুকআপ দিয়েই (GSMArena BD →
+# TechAPI → Wikipedia → ব্র্যান্ড নিয়ম) ইন্টারনেট থেকে আনা হয়।
+# Mini App-এর পেজটা এই বটের সাথেই চলে — আলাদা সার্ভার বা ডিপেন্ডেন্সি নেই
+# (শুধু stdlib http.server), Railway-র PORT-এ শোনে।
+
+_TG_UA_RE = re.compile(
+    r"Telegram-Android/[\d.]+ \(([^;]+); Android ([\d.]+); SDK (\d+); (\w+)\)"
+)
+
+
+def parse_telegram_ua(ua: str) -> dict | None:
+    """Telegram Mini App-এর User-Agent থেকে ফোনের পরিচয় বের করো।
+    Android ছাড়া (ডেস্কটপ/iPhone) Telegram-Android অংশ থাকে না — তখন None।"""
+    if not ua:
+        return None
+    m = _TG_UA_RE.search(ua)
+    if not m:
+        return None
+    full = m.group(1).strip()
+    parts = full.split(None, 1)
+    return {
+        "full": full,
+        "manufacturer": parts[0] if parts else "",
+        "model": parts[1] if len(parts) > 1 else full,
+        "android_version": m.group(2),
+        "sdk": m.group(3),
+        "performance": m.group(4),
+    }
+
+
+MYPHONE_HTML = r"""<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>আমার ফোনের তথ্য</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+body { font-family: sans-serif; margin: 0; padding: 18px; background: var(--tg-theme-bg-color, #fff); color: var(--tg-theme-text-color, #222); }
+h1 { font-size: 20px; margin: 0 0 6px; }
+p { font-size: 15px; line-height: 1.6; }
+.card { border: 1px solid #ccc; border-radius: 12px; padding: 14px; margin: 14px 0; }
+.card b { font-size: 17px; }
+.row { margin: 6px 0; }
+button { width: 100%; padding: 13px; font-size: 16px; border: 0; border-radius: 10px; margin-top: 10px;
+  background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff); }
+input { width: 100%; padding: 12px; font-size: 16px; border: 1px solid #ccc; border-radius: 10px; box-sizing: border-box; }
+.note { font-size: 13px; color: #777; margin-top: 16px; }
+.hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>📱 আমার ফোনের তথ্য</h1>
+<p>এই পেজটা তোমার ফোন থেকেই মডেল আর Android ভার্সন পড়ে নিচ্ছে।</p>
+
+<div id="found" class="card hidden">
+  <div class="row">📱 <b id="model"></b></div>
+  <div class="row">🤖 Android ভার্সন: <b id="android"></b></div>
+  <div class="row">🔧 SDK: <span id="sdk"></span> &nbsp;•&nbsp; ⚡ পারফরম্যান্স: <span id="perf"></span></div>
+  <button id="sendBtn">✅ এই ফোনের পুরো তথ্য দেখো</button>
+</div>
+
+<div id="manual" class="card hidden">
+  <p>ফোনের মডেল নিজে থেকে ধরা গেল না — মডেলের নাম লিখে দাও (যেমন Samsung M33):</p>
+  <input id="modelInput" type="text" placeholder="যেমন: Samsung M33" autocomplete="off">
+  <button id="manualBtn">✅ এই ফোনের পুরো তথ্য দেখো</button>
+</div>
+
+<p class="note">এই পেজ শুধু ফোনের মডেল আর Android ভার্সনটুকুই পড়ে — তোমার ছবি, কনট্যাক্ট, লোকেশন বা ফাইলে হাত দেয় না। বাকি তথ্য (চিপ, RAM, ক্যামেরা, ব্যাটারি, দাম) বট ইন্টারনেট থেকে এনে দেখাবে।</p>
+
+<script>
+var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+if (tg) { tg.ready(); tg.expand(); }
+
+function parseUA(ua) {
+  var m = ua.match(/Telegram-Android\/[\d.]+ \(([^;]+); Android ([\d.]+); SDK (\d+); (\w+)\)/);
+  if (!m) return null;
+  return { full: m[1].trim(), android: m[2], sdk: m[3], perf: m[4] };
+}
+
+function sendData(obj) {
+  if (tg && tg.sendData) { tg.sendData(JSON.stringify(obj)); tg.close(); }
+  else { alert("এটা টেলিগ্রামের ভেতরে বট থেকে খুলতে হবে।"); }
+}
+
+var det = parseUA(navigator.userAgent || "");
+if (det) {
+  document.getElementById("model").textContent = det.full;
+  document.getElementById("android").textContent = det.android;
+  document.getElementById("sdk").textContent = det.sdk;
+  document.getElementById("perf").textContent = det.perf;
+  document.getElementById("found").classList.remove("hidden");
+  document.getElementById("sendBtn").onclick = function () {
+    sendData({ model: det.full, android_version: det.android, sdk: det.sdk, performance: det.perf });
+  };
+} else {
+  document.getElementById("manual").classList.remove("hidden");
+  document.getElementById("manualBtn").onclick = function () {
+    var v = document.getElementById("modelInput").value.trim();
+    if (!v) { alert("মডেলের নাম লিখো।"); return; }
+    sendData({ model: v, manual: true });
+  };
+}
+</script>
+</body>
+</html>
+"""
+
+
+class _MiniAppHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path in ("/", "/myphone"):
+            body = MYPHONE_HTML.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def start_miniapp_server():
+    """Mini App-এর পেজ দেওয়ার ছোট সার্ভার — বটের পাশেই, আলাদা থ্রেডে।"""
+    port = int(os.environ.get("PORT", "8080"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), _MiniAppHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    logger.info("📱 Mini App সার্ভার চালু — পোর্ট %s", port)
+
+
+def myphone_lookup_text(model: str, detected: dict | None) -> tuple[str, bool]:
+    """ধরা পড়া মডেলের পুরো তথ্য — আগের লুকআপ দিয়েই (find_phone → live_phone_reply)।
+    (text, found) ফেরত দেয় — found False মানে মডেলটা ইন্টারনেটে মেলেনি।"""
+    head = ""
+    if detected:
+        head = (
+            f"📱 <b>তোমার ফোন থেকে পাওয়া:</b> {detected['full']}"
+            f" — Android {detected['android_version']}\n\n"
+        )
+    p = find_phone(model)
+    if p:
+        return head + phone_card(p), True
+    reply = live_phone_reply(model)
+    # generic_reply-র শেষ লাইনটা থাকলে বুঝতে হবে কিছুই মেলেনি — সত্যিটা জানাও
+    if "মডেলের পুরো নামটা লিখে পাঠাও" in reply:
+        return (
+            head
+            + f"😕 <b>{model}</b> — এই মডেলের তথ্য ইন্টারনেটে পাওয়া গেল না।\n\n"
+            "মডেলের পুরো নামটা চ্যাটে লিখে পাঠাও (যেমন Redmi 9, Samsung M33) — "
+            "ব্র্যান্ড + মডেল একসাথে লিখলে সবচেয়ে ঠিক তথ্য আসে।"
+        ), False
+    return head + reply, True
+
+
 # ---------- মেনু ----------
 
 def main_menu() -> InlineKeyboardMarkup:
@@ -1838,27 +2010,71 @@ async def newphones_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await msg.edit_text(text, parse_mode="HTML")
 
 
+async def myphone_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "📱 <b>আমার ফোনের তথ্য</b>\n\n"
+        "নিচের বোতামটা চাপো — টেলিগ্রামের ভেতরেই একটা পেজ খুলবে, "
+        "আর তোমার ফোন নিজে থেকে জানিয়ে দেবে এটা কোন মডেল, Android ভার্সন কত। "
+        "তারপর বট ওই ফোনের পুরো তথ্য দেখাবে — চিপ, RAM, স্টোরেজ, ক্যামেরা, ব্যাটারি, দাম, "
+        "আর রুট করা যায় কিনা।\n\n"
+        "🔒 পেজটা শুধু মডেল আর Android ভার্সনটুকুই পড়ে — ছবি, কনট্যাক্ট, লোকেশন বা ফাইলে হাত দেয় না।"
+    )
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("📱 আমার ফোন দেখো", web_app=WebAppInfo(url=MINIAPP_URL))]]
+    )
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def on_web_app_data(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Mini App থেকে ফোনের মডেল এলো — আগের লুকআপ দিয়ে পুরো তথ্য দেখাও।"""
+    data = (update.message.web_app_data.data or "").strip() if update.message.web_app_data else ""
+    try:
+        info = json.loads(data) if data else {}
+    except (ValueError, TypeError):
+        info = {}
+    model = (info.get("model") or "").strip()
+    if not model:
+        await update.message.reply_text(
+            "😕 ফোনের মডেলটা পাওয়া গেল না। মডেলের নামটা চ্যাটে লিখে পাঠাও "
+            "(যেমন Samsung M33) — ব্র্যান্ড + মডেল একসাথে লিখলে সবচেয়ে ঠিক তথ্য আসে।"
+        )
+        return
+    detected = None
+    if not info.get("manual"):
+        detected = {
+            "full": model,
+            "android_version": str(info.get("android_version") or "?"),
+        }
+    msg = await update.message.reply_text("🔍 তোমার ফোনের তথ্য খুঁজছি — একটু অপেক্ষা করো…")
+    text, _found = myphone_lookup_text(model, detected)
+    await msg.edit_text(text, parse_mode="HTML", reply_markup=main_menu())
+
+
 async def _post_init(app):
     cmds = [
         BotCommand("root", "রুট / বুটলোডার / কার্নেল"),
         BotCommand("gaming", "গেমিং ফোন বাছাই করো"),
         BotCommand("camera", "ক্যামেরা ফোন বাছাই করো"),
         BotCommand("newphones", "গত ২ মাসের নতুন ফোন"),
+        BotCommand("myphone", "আমার ফোনের তথ্য"),
     ]
     ok = await app.bot.set_my_commands(cmds)
-    logger.info("setMyCommands: %s (৪টি কমান্ড)", ok)
+    logger.info("setMyCommands: %s (৫টি কমান্ড)", ok)
 
 
 def main():
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN environment variable নেই — Railway-তে বসাতে হবে।")
+    start_miniapp_server()
     app = Application.builder().token(BOT_TOKEN).post_init(_post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("root", root_cmd))
     app.add_handler(CommandHandler("gaming", gaming_cmd))
     app.add_handler(CommandHandler("camera", camera_cmd))
     app.add_handler(CommandHandler("newphones", newphones_cmd))
+    app.add_handler(CommandHandler("myphone", myphone_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
+    app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, on_web_app_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     logger.info("🤖 ফোন টুল বট চালু হয়েছে!")
     app.run_polling()
