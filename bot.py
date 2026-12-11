@@ -37,6 +37,11 @@ logger = logging.getLogger(__name__)
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 
 MAGISK_URL = "https://github.com/topjohnwu/Magisk/releases"
+ROOT_LINE = (
+    "🌱 <b>রুট:</b> Magisk অ্যাপ ডাউনলোড করো: " + MAGISK_URL
+    + " — এটা শুধু Magisk অ্যাপের লিংক, এখানে কোনো ফার্মওয়্যার বা প্যাচ ফাইল নেই। "
+    "তারপর নিজের ফোনের boot.img এই অ্যাপ দিয়ে প্যাচ করতে হয়।\n\n"
+)
 KERNELSU_URL = "https://github.com/tiann/KernelSU/releases"
 TWRP_URL = "https://twrp.me/Devices/"
 
@@ -323,7 +328,7 @@ def generic_reply(msg: str) -> str:
     return (
         "📱 <b>" + msg + "</b>\n\n"
         + unlock_line
-        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + ROOT_LINE
         + kernel_line
         + "🔎 কার্নেল সোর্স খুঁজতে: " + gh + "\n\n"
         "🔎 পুরো স্পেসিফিকেশন দেখতে: https://www.gsmarena.com/results.php3?sSearch="
@@ -554,7 +559,7 @@ def _format_phone_record(d: dict, query: str) -> str:
     return (
         info + "\n\n"
         + unlock_line
-        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + ROOT_LINE
         + kernel_line
         + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
         "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
@@ -771,7 +776,7 @@ def _format_gsmab_specs(specs: dict, query: str) -> str:
     return (
         info + "\n\n"
         + unlock_line
-        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + ROOT_LINE
         + kernel_line
         + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
         "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
@@ -850,7 +855,7 @@ def live_phone_reply(msg: str) -> str:
         f"📱 <b>{title}</b>\n\n"
         f"ℹ️ {extract}\n\n"
         + unlock_line
-        + "🌱 <b>রুট:</b> Magisk দিয়ে boot.img প্যাচ — " + MAGISK_URL + "\n\n"
+        + ROOT_LINE
         + kernel_line
         + "📦 <b>TWRP:</b> " + TWRP_URL + " — এখানে মডেল লিখে খুঁজলেই পাবে।\n\n"
         "⚠️ বুটলোডার খুললেই ফোনের সব ডাটা মুছে যাবে — আগে ব্যাকআপ নিও।"
