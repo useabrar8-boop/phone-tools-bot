@@ -47,6 +47,63 @@ MINIAPP_URL = os.environ.get(
     "MINIAPP_URL", "https://phone-tools-bot-production.up.railway.app/"
 )
 
+# ---------- ব্যবহারকারী গোনা (শুধু মালিক দেখবে) ----------
+# যারা /start চাপে বা বটকে মেসেজ পাঠায়, তাদের ID users.json-এ জমা হয়।
+# নতুন হলে গোনা বাড়ে, পুরনো হলে শুধু শেষ দেখার তারিখ বদলায়।
+OWNER_ID = 5483673756  # বটের মালিক (A B) — শুধু এই ID /users দেখতে পারবে
+USERS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "users.json")
+_users_lock = threading.Lock()
+
+
+def _load_users():
+    try:
+        with open(USERS_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_users(data):
+    try:
+        with open(USERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+    except Exception:
+        logger.exception("users.json লেখা যায়নি")
+
+
+def _record_user(update):
+    try:
+        user = update.effective_user
+        if user is None:
+            return
+        today = date.today().isoformat()
+        with _users_lock:
+            users = _load_users()
+            key = str(user.id)
+            entry = users.get(key) or {"first": today, "last": today}
+            entry["last"] = today
+            if user.username:
+                entry["name"] = user.username
+            users[key] = entry
+            _save_users(users)
+    except Exception:
+        pass
+
+
+async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user is None or user.id != OWNER_ID:
+        await update.message.reply_text("এই তথ্য শুধু বটের মালিক দেখতে পারে।")
+        return
+    users = _load_users()
+    month = date.today().isoformat()[:7]
+    this_month = sum(1 for v in users.values() if str(v.get("last", ""))[:7] == month)
+    await update.message.reply_text(
+        f"👥 <b>ব্যবহারকারী</b>\n\nমোট: <b>{len(users)} জন</b>\nএই মাসে: <b>{this_month} জন</b>",
+        parse_mode="HTML",
+    )
+
 MAGISK_URL = "https://github.com/topjohnwu/Magisk/releases"
 ROOT_LINE = (
     "🌱 <b>রুট:</b> প্রথমে Magisk অ্যাপটা ডাউনলোড করো: " + MAGISK_URL
@@ -1895,6 +1952,7 @@ SECTIONS = {
 # ---------- হ্যান্ডলার ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    _record_user(update)
     text = (
         "🔧 <b>ফোন টুল বট — রুট / বুটলোডার / কার্নেল</b>\n\n"
         "২০০২ সালের পুরনো ফোন থেকে আজকের নতুন ফোন — যেকোনো মডেলের নাম লিখে পাঠাও।\n"
@@ -1935,6 +1993,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    _record_user(update)
     msg = (update.message.text or "").strip()
     if not msg:
         return
@@ -2073,6 +2132,8 @@ def main():
     app.add_handler(CommandHandler("camera", camera_cmd))
     app.add_handler(CommandHandler("newphones", newphones_cmd))
     app.add_handler(CommandHandler("myphone", myphone_cmd))
+    # /users — শুধু মালিকের গোপন কমান্ড; স্ল্যাশ মেনুতে তোলা হয়নি
+    app.add_handler(CommandHandler("users", users_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.StatusUpdate.WEB_APP_DATA, on_web_app_data))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
