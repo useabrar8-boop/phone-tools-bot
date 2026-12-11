@@ -38,9 +38,10 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 
 MAGISK_URL = "https://github.com/topjohnwu/Magisk/releases"
 ROOT_LINE = (
-    "🌱 <b>রুট:</b> Magisk অ্যাপ ডাউনলোড করো: " + MAGISK_URL
-    + " — এটা শুধু Magisk অ্যাপের লিংক, এখানে কোনো ফার্মওয়্যার বা প্যাচ ফাইল নেই। "
-    "তারপর নিজের ফোনের boot.img এই অ্যাপ দিয়ে প্যাচ করতে হয়।\n\n"
+    "🌱 <b>রুট:</b> প্রথমে Magisk অ্যাপটা ডাউনলোড করো: " + MAGISK_URL
+    + " — এই লিংক শুধু Magisk অ্যাপের, এখানে কোনো ফার্মওয়্যার বা রুটের ফাইল ডাউনলোড হয় না। "
+    "তারপর তোমার ফোনের boot.img ফাইলটা Magisk অ্যাপে দিলে অ্যাপটা ওই ফাইলের ভেতরে রুটের সুবিধা "
+    "ঢুকিয়ে নতুন একটা ফাইল (magisk_patched.img) বানিয়ে দেয় — ওই নতুন ফাইলটাই ফোনে বসাতে হয়।\n\n"
 )
 KERNELSU_URL = "https://github.com/tiann/KernelSU/releases"
 TWRP_URL = "https://twrp.me/Devices/"
@@ -57,8 +58,9 @@ PHONES = {
             "তারপর fastboot flashing unlock। সব ডাটা মুছে যাবে।"
         ),
         "root": (
-            "Magisk দিয়ে: স্টক boot.img নিয়ে Magisk অ্যাপে প্যাচ করে "
-            "fastboot দিয়ে ফ্ল্যাশ করতে হয়।"
+            "Magisk দিয়ে: ফোনের আসল boot.img ফাইলটা Magisk অ্যাপে দিলে "
+            "অ্যাপটা ওই ফাইলের ভেতরে রুটের সুবিধা ঢুকিয়ে নতুন ফাইল বানিয়ে দেয় — "
+            "ওই নতুন ফাইলটা fastboot দিয়ে ফোনে বসাতে হয়।"
         ),
         "kernel_source": "https://github.com/realme-kernel-opensource/realme_2_C1-AndroidP-kernel-source",
         "rom": "TWRP আছে; কাস্টম রম: CherishOS / HavocOS (Android 11)।",
@@ -73,7 +75,9 @@ PHONES = {
             "Volume Up চেপে আনলক। সব ডাটা মুছবে, Knox ট্রিপ হবে (ওয়ারেন্টি যাবে)।"
         ),
         "root": (
-            "Magisk দিয়ে AP ফাইল প্যাচ করে Odin দিয়ে ফ্ল্যাশ — "
+            "Magisk দিয়ে: Samsung-এর AP ফাইলটা Magisk অ্যাপে দিলে অ্যাপটা "
+            "ওই ফাইলের ভেতরে রুটের সুবিধা ঢুকিয়ে নতুন ফাইল বানিয়ে দেয় — "
+            "ওই নতুন ফাইলটা Odin দিয়ে ফোনে বসাতে হয়। "
             "Samsung ফোনে এটাই নিয়ম (boot.img পদ্ধতি চলে না)।"
         ),
         "kernel_source": "https://opensource.samsung.com",
@@ -92,8 +96,9 @@ PHONES = {
             "সব ডাটা মুছে যাবে।"
         ),
         "root": (
-            "Magisk দিয়ে: স্টক boot.img নিয়ে Magisk অ্যাপে প্যাচ করে "
-            "fastboot দিয়ে ফ্ল্যাশ করতে হয়।"
+            "Magisk দিয়ে: ফোনের আসল boot.img ফাইলটা Magisk অ্যাপে দিলে "
+            "অ্যাপটা ওই ফাইলের ভেতরে রুটের সুবিধা ঢুকিয়ে নতুন ফাইল বানিয়ে দেয় — "
+            "ওই নতুন ফাইলটা fastboot দিয়ে ফোনে বসাতে হয়।"
         ),
         "kernel_source": "https://github.com/MiCode/Xiaomi_Kernel_OpenSource/tree/lancelot-q-oss",
         "rom": "TWRP আছে; কাস্টম রম: PixelOS / LineageOS / ArrowOS (আনঅফিসিয়াল)।",
@@ -895,14 +900,15 @@ UNLOCK_TEXT = (
 ROOT_TEXT = (
     "🌱 <b>রুট করা — সাধারণ নিয়ম (Magisk)</b>\n\n"
     "১. আগে বুটলোডার খোলা থাকতে হবে।\n"
-    "২. ফোনের স্টক ফার্মওয়্যার থেকে <b>boot.img</b> (Samsung হলে AP ফাইল) নাও।\n"
-    "৩. Magisk অ্যাপে boot.img প্যাচ করো।\n"
-    "৪. প্যাচ করা ফাইল fastboot দিয়ে ফ্ল্যাশ করো:\n"
+    "২. ফোনের আসল ফার্মওয়্যার থেকে <b>boot.img</b> ফাইলটা নাও (Samsung হলে AP ফাইল)।\n"
+    "৩. ওই boot.img ফাইলটা Magisk অ্যাপে দাও — অ্যাপটা ফাইলের ভেতরে রুটের সুবিধা ঢুকিয়ে নতুন একটা ফাইল (magisk_patched.img) বানিয়ে Downloads-এ রাখবে।\n"
+    "৪. ওই নতুন ফাইলটা fastboot দিয়ে ফোনে বসাও:\n"
     "<code>fastboot flash boot magisk_patched.img</code>\n"
-    "৫. ফোন চালু করে Magisk অ্যাপে চেক করো।\n\n"
-    "📥 Magisk: " + MAGISK_URL + "\n"
+    "৫. ফোন চালু করে Magisk অ্যাপ খোলো — উপরে Installed আর সবুজ টিক দেখালে রুট হয়ে গেছে। ✅\n\n"
+    "📥 Magisk অ্যাপ: " + MAGISK_URL + " (শুধু অ্যাপের লিংক — এখানে কোনো ফার্মওয়্যার বা রুটের ফাইল নেই)\n"
     "📥 KernelSU (কার্নেল দিয়ে রুট): " + KERNELSU_URL + "\n\n"
-    "⚠️ রুট করলে ব্যাংক অ্যাপ/UPI অনেক সময় চলে না, আর ভুল ফাইল ফ্ল্যাশ করলে ফোন ব্রিক হতে পারে।"
+    "পুরো ধাপে ধাপে গাইড চাইলে নিচের \"🪜 ধাপে ধাপে রুট\" বোতাম চাপো — ওখানে প্রতিটা ধাপে কী করবে, ফোনে কী দেখবে, আর ধাপটা হয়েছে কি না বুঝবে কীভাবে, সব লেখা আছে।\n\n"
+    "⚠️ রুট করলে ব্যাংক অ্যাপ/UPI অনেক সময় চলে না, আর ভুল ফাইল ফোনে বসালে ফোন চালু না-ও হতে পারে।"
 )
 
 WHYROOT_TEXT = (
@@ -980,8 +986,10 @@ WARN_TEXT = (
 
 def build_guide(phone: str | None) -> str:
     """ফলোয়ারদের জন্য ধাপে ধাপে রুট গাইড — যে ফোনের নাম লেখা হয়েছে, তার আনলক নিয়মসহ।
-    প্রথম ধাপ থেকে সাকসেস পর্যন্ত, সহজ ভাষায়।"""
+    প্রতিটা ধাপে কী করবে, ফোনে কী দেখবে, আর ধাপটা হয়েছে কি না বুঝবে কীভাবে —
+    সব লেখা থাকে, যাতে একটা ধাপ শেষ করে পরেরটায় যাওয়া যায়।"""
     head = "🪜 <b>ধাপে ধাপে রুট — প্রথম থেকে সাকসেস পর্যন্ত</b>\n\n"
+    head += "মোট ৮ ধাপ। একটা ধাপ শেষ করে পরেরটায় যাও। প্রতিটা ধাপের শেষে লেখা আছে ধাপটা হয়েছে কি না বুঝবে কীভাবে।\n\n"
     if phone:
         head += f"📱 ফোন: <b>{phone}</b>\n\n"
     brand = detect_brand(phone) if phone else None
@@ -992,14 +1000,29 @@ def build_guide(phone: str | None) -> str:
     )
     return (
         head
-        + "ধাপ ১ — <b>ব্যাকআপ নাও:</b> ছবি, নম্বর, চ্যাট — সব ব্যাকআপ নাও। সামনের ধাপে ফোনের সব ডাটা মুছে যাবে।\n\n"
-        + "ধাপ ২ — <b>চার্জ আর জিনিসপত্র:</b> ফোনে ৫০%-এর বেশি চার্জ রাখো। কম্পিউটার, USB কেবল আর ইন্টারনেট রেডি রাখো।\n\n"
-        + "ধাপ ৩ — <b>Developer options চালু করো:</b> Settings → About phone → Build number-এ ৭ বার চাপ দাও। তারপর Settings → Developer options → <b>OEM unlocking</b> আর <b>USB debugging</b> চালু করো।\n\n"
-        + f"ধাপ ৪ — <b>বুটলোডার খোলো:</b> {unlock_step}\n\n"
-        + "ধাপ ৫ — <b>TWRP নামাও:</b> " + TWRP_URL + " — এখানে তোমার ফোনের মডেল খুঁজে ফাইল নামাও। দুই রকম ফাইল থাকে: <b>.img</b> আর <b>installer .zip</b>। প্রথমে .img দিয়ে TWRP চালাতে হয়, তারপর installer .zip দিয়ে TWRP স্থায়ীভাবে বসাতে হয়। Primary (Europe) থেকে নামালে বাংলাদেশ থেকে দ্রুত নামে।\n\n"
-        + "ধাপ ৬ — <b>TWRP চালাও:</b> ফোন Fastboot Mode-এ নিয়ে কম্পিউটারে লেখো: <code>fastboot boot twrp.img</code> — ফোন TWRP-তে চালু হবে। তারপর TWRP থেকে installer .zip ফ্ল্যাশ করো, যাতে TWRP স্থায়ী হয়।\n\n"
-        + "ধাপ ৭ — <b>Magisk দিয়ে রুট:</b> Magisk অ্যাপ নামাও (" + MAGISK_URL + ")। Magisk-এ তোমার ফোনের boot.img প্যাচ করো, প্যাচ করা ফাইলটা fastboot দিয়ে ফ্ল্যাশ করো: <code>fastboot flash boot magisk_patched.img</code> (Samsung হলে AP ফাইল প্যাচ করতে হয়)। TWRP না থাকলে এই boot.img পদ্ধতিতেই রুট হয়।\n\n"
-        + "ধাপ ৮ — <b>সাকসেস চেক:</b> ফোন চালু করে Magisk অ্যাপ খোলো। উপরে <b>Installed</b> লেখা দেখালে আর সবুজ টিক দেখালে রুট হয়ে গেছে — সাকসেস! ✅\n\n"
+        + "ধাপ ১ — <b>ব্যাকআপ নাও</b>\n"
+        "ছবি, নম্বর, চ্যাট — সব Google Drive বা কম্পিউটারে কপি করে রাখো। সামনের একটা ধাপে ফোনের সব ডাটা মুছে যাবে।\n"
+        "✅ হয়েছে বুঝবে: তোমার ছবিগুলো Drive-এ দেখা যাচ্ছে।\n\n"
+        + "ধাপ ২ — <b>চার্জ আর জিনিস রেডি রাখো</b>\n"
+        "ফোনে ৫০%-এর বেশি চার্জ রাখো। পাশে রাখো: কম্পিউটার, USB কেবল, ইন্টারনেট।\n"
+        "✅ হয়েছে বুঝবে: চার্জ ৫০%-এর বেশি, কেবল হাতের কাছে।\n\n"
+        + "ধাপ ৩ — <b>Developer options চালু করো</b>\n"
+        "Settings → About phone → Build number — এখানে ৭ বার চাপ দাও। স্ক্রিনে \"You are now a developer\" লেখা আসবে। তারপর পেছনে গিয়ে Settings → Developer options খোলো। ভেতরে OEM unlocking আর USB debugging — দুটোই চালু করো।\n"
+        "✅ হয়েছে বুঝবে: Settings-এ \"Developer options\" লেখা দেখা যাচ্ছে, আর ভেতরে দুটো সুইচই চালু।\n\n"
+        + f"ধাপ ৪ — <b>বুটলোডার খোলো</b>\n{unlock_step}\n"
+        "নিয়ম মেনে Yes / Unlock চাপো। ফোন নিজে রিস্টার্ট হয়ে সব ডাটা মুছে নতুন করে সেটআপ চাইবে।\n"
+        "✅ হয়েছে বুঝবে: ফোন নতুনের মতো সেটআপ চাইছে — মানে বুটলোডার খুলে গেছে।\n\n"
+        + "ধাপ ৫ — <b>TWRP নামাও</b>\n"
+        "এখানে যাও: " + TWRP_URL + " — তোমার ফোনের মডেল লিখে খুঁজে ফাইল নামাও। দুই রকম ফাইল থাকে: <b>.img</b> আর <b>installer .zip</b>। প্রথমে .img দিয়ে TWRP চালাতে হয়, তারপর installer .zip দিয়ে TWRP স্থায়ীভাবে বসাতে হয়। Primary (Europe) থেকে নামালে বাংলাদেশ থেকে দ্রুত নামে।\n"
+        "✅ হয়েছে বুঝবে: Downloads-এ twrp নামের ফাইলটা আছে।\n\n"
+        + "ধাপ ৬ — <b>TWRP চালাও</b>\n"
+        "ফোন বন্ধ করে Fastboot Mode-এ যাও (বেশিরভাগ ফোনে Volume Down + Power একসাথে চেপে ধরো — Samsung হলে কেবল লাগিয়ে Volume Up + Volume Down ধরো)। কম্পিউটারে লেখো: <code>fastboot boot twrp.img</code> — ফোনে TWRP-র লোগো আসবে, তারপর TWRP-র মেনু খুলবে। ওখানে Install চেপে installer .zip ফাইলটা বেছে নাও — এতে TWRP স্থায়ী হবে।\n"
+        "✅ হয়েছে বুঝবে: ফোনের স্ক্রিনে TWRP-র মেনু — Install, Wipe, Backup লেখা দেখা যাচ্ছে।\n\n"
+        + "ধাপ ৭ — <b>Magisk দিয়ে রুট</b>\n"
+        "Magisk অ্যাপ নামাও (" + MAGISK_URL + " — শুধু অ্যাপের লিংক, এখানে কোনো ফার্মওয়্যার নেই)। অ্যাপ খুলে Install চাপো, তারপর \"Select and Patch a File\" চাপো, তারপর তোমার ফোনের boot.img ফাইলটা বেছে নাও। অ্যাপটা ফাইলের ভেতরে রুটের সুবিধা ঢুকিয়ে নতুন ফাইল (magisk_patched.img) বানিয়ে Downloads-এ রাখবে। ওই নতুন ফাইলটা fastboot দিয়ে ফোনে বসাও: <code>fastboot flash boot magisk_patched.img</code> (Samsung হলে AP ফাইল দিয়ে একই কাজ করতে হয়)। TWRP না থাকলে এই boot.img পদ্ধতিতেই রুট হয়।\n"
+        "✅ হয়েছে বুঝবে: Downloads-এ magisk_patched.img ফাইলটা আছে।\n\n"
+        + "ধাপ ৮ — <b>সাকসেস চেক</b>\n"
+        "ফোন চালু করে Magisk অ্যাপ খোলো। উপরে Installed লেখা আর সবুজ টিক দেখালে রুট হয়ে গেছে — সাকসেস! ✅\n\n"
         + "আটকে গেলে কোন ধাপে আটকেছ সেটা লিখে আবার জিজ্ঞেস করো।"
     )
 
