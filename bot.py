@@ -20,7 +20,7 @@ import re
 import time
 
 import requests
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -1185,6 +1185,46 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
 
 
+# স্ল্যাশ (/) দিলে নিচ থেকে যে কমান্ডগুলো ভেসে উঠবে — BotFather-এর
+# /mybots, /newbot-এর মতো। প্রতিটা কমান্ডের উত্তর বোতামের মতোই।
+BOT_COMMANDS = [
+    ("start", "বট শুরু করো"),
+    ("unlock", "বুটলোডার খোলা"),
+    ("root", "রুট করা"),
+    ("kernel", "কার্নেল সোর্স"),
+    ("fastboot", "Fastboot কমান্ড"),
+    ("twrp", "TWRP / কাস্টম রম"),
+    ("whyroot", "কেন রুট করবেন"),
+    ("guide", "ধাপে ধাপে রুট"),
+    ("warn", "সতর্কতা"),
+    ("help", "সাহায্য"),
+]
+
+
+async def set_bot_commands(app):
+    """বট চালু হলে Telegram-কে কমান্ডের তালিকা জানিয়ে দাও — ফলোয়ার
+    স্ল্যাশ (/) চাপলেই নিচ থেকে এগুলো ভেসে উঠবে।"""
+    await app.bot.set_my_commands(
+        [BotCommand(cmd, desc) for cmd, desc in BOT_COMMANDS]
+    )
+
+
+async def cmd_section(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """স্ল্যাশ কমান্ডের উত্তর — বোতাম চাপলে যা আসে, কমান্ডেও তাই।"""
+    cmd = (update.message.text or "").lstrip("/").split()[0].lower()
+    if cmd == "help":
+        await start(update, context)
+        return
+    if cmd == "guide":
+        text = build_guide(
+            context.user_data.get("last_phone"),
+            context.user_data.get("last_phone_year"),
+        )
+    else:
+        text = SECTIONS.get(cmd, "বেছে নাও।")
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=main_menu())
+
+
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
@@ -1226,8 +1266,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     if not BOT_TOKEN:
         raise SystemExit("BOT_TOKEN environment variable নেই — Railway-তে বসাতে হবে।")
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = (
+        Application.builder().token(BOT_TOKEN).post_init(set_bot_commands).build()
+    )
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(
+        CommandHandler(
+            ["unlock", "root", "kernel", "fastboot", "twrp", "whyroot", "guide", "warn", "help"],
+            cmd_section,
+        )
+    )
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     logger.info("🤖 ফোন টুল বট চালু হয়েছে!")
